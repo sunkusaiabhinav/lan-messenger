@@ -1,46 +1,129 @@
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Phone, Video, MoreVertical } from "lucide-react";
 import MessageBubble from "./MessageBubble";
 import MessageInput from "./MessageInput";
-import { Phone, Video, MoreVertical } from "lucide-react";
+import {
+  connectToConversation,
+  getMessages,
+  sendMessage,
+} from "../api/conversations";
 
-function ChatWindow({ selectedChat }) {
-  const [messages, setMessages] = useState([
-    {
-      id: 1,
-      text: "Hey! Welcome to our messenger.",
-      time: "10:30 AM",
-      received: true,
-    },
-    {
-      id: 2,
-      text: "Thank you! We are building something great.",
-      time: "10:31 AM",
-      received: false,
-    },
-    {
-      id: 3,
-      text: "Let's test our file sharing functionality next!",
-      time: "10:32 AM",
-      received: true,
-    },
-  ]);
+function mergeMessages(currentMessages, incomingMessages) {
+  const messagesById = new Map(
+    currentMessages.map((message) => [message.id, message])
+  );
 
-  function handleSendMessage(text) {
-    const newMessage = {
-      id: Date.now(),
-      text: text,
-      time: new Date().toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-      received: false,
+  incomingMessages.forEach((message) => {
+    messagesById.set(message.id, message);
+  });
+
+  return [...messagesById.values()].sort((first, second) => first.id - second.id);
+}
+
+function ChatWindow({ selectedChat, token, currentUserId }) {
+  if (!selectedChat) {
+    return (
+      <main className="chat-window empty-chat">
+        <div>
+          <h2>Your conversations</h2>
+          <p>Choose a conversation or search for someone to start a chat.</p>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <ConversationView
+      key={selectedChat.id}
+      selectedChat={selectedChat}
+      token={token}
+      currentUserId={currentUserId}
+    />
+  );
+}
+
+function ConversationView({ selectedChat, token, currentUserId }) {
+  const conversationId = selectedChat.id;
+  const [messages, setMessages] = useState([]);
+  const [messagesLoading, setMessagesLoading] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [connectionStatus, setConnectionStatus] = useState("connecting");
+  const messagesEnd = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+
+    getMessages(token, conversationId)
+      .then(({ messages: history }) => {
+        if (active) {
+          setMessages((currentMessages) =>
+            mergeMessages(currentMessages, history)
+          );
+        }
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message);
+      })
+      .finally(() => {
+        if (active) setMessagesLoading(false);
+      });
+
+    let socket;
+    const socketTimer = window.setTimeout(() => {
+      if (!active) return;
+
+      socket = connectToConversation(
+        token,
+        conversationId,
+        (event) => {
+          if (!active) return;
+
+          if (event.type === "ready") {
+            setConnectionStatus("connected");
+          } else if (event.type === "message" && event.message) {
+            setMessages((currentMessages) =>
+              mergeMessages(currentMessages, [event.message])
+            );
+          } else if (
+            event.type === "disconnected" ||
+            event.type === "connection_error"
+          ) {
+            setConnectionStatus("disconnected");
+          } else if (event.type === "error") {
+            setError(event.message);
+          }
+        }
+      );
+    }, 0);
+
+    return () => {
+      active = false;
+      window.clearTimeout(socketTimer);
+      socket?.close();
     };
+  }, [conversationId, token]);
 
-    setMessages((previousMessages) => [
-      ...previousMessages,
-      newMessage,
-    ]);
+  useEffect(() => {
+    messagesEnd.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  async function handleSendMessage(content) {
+    setSending(true);
+    setError("");
+    try {
+      const message = await sendMessage(token, conversationId, content);
+      setMessages((currentMessages) =>
+        mergeMessages(currentMessages, [message])
+      );
+      return true;
+    } catch (requestError) {
+      setError(requestError.message);
+      return false;
+    } finally {
+      setSending(false);
+    }
   }
 
   return (
@@ -50,31 +133,67 @@ function ChatWindow({ selectedChat }) {
           <div className="avatar">{selectedChat.name[0]}</div>
           <div>
             <strong>{selectedChat.name}</strong>
-            <p>{selectedChat.online ? "Online" : "Offline"}</p>
+            <p>Direct conversation</p>
           </div>
         </div>
 
         <div className="chat-actions">
-          <Phone />
-          <Video />
-          <MoreVertical />
+          <span
+            className={`live-status ${
+              connectionStatus === "connected" ? "connected" : ""
+            }`}
+            role="status"
+          >
+            {connectionStatus === "connected"
+              ? "Live"
+              : connectionStatus === "connecting"
+                ? "Connecting"
+                : "Offline"}
+          </span>
+          <button type="button" title="Voice calls are coming soon" disabled>
+            <Phone />
+          </button>
+          <button type="button" title="Video calls are coming soon" disabled>
+            <Video />
+          </button>
+          <button type="button" title="More actions are coming soon" disabled>
+            <MoreVertical />
+          </button>
         </div>
       </header>
 
       <div className="messages-area">
-        <div className="date-label">Today</div>
-
+        {error && (
+          <div className="message-error" role="alert">
+            {error}
+          </div>
+        )}
+        {messagesLoading && (
+          <p className="messages-status">Loading messages...</p>
+        )}
+        {!messagesLoading && messages.length === 0 && (
+          <div className="conversation-placeholder">
+            <h2>No messages yet</h2>
+            <p>Send a message to start this conversation.</p>
+          </div>
+        )}
         {messages.map((message) => (
           <MessageBubble
             key={message.id}
-            text={message.text}
-            time={message.time}
-            received={message.received}
+            text={message.content}
+            time={new Date(message.created_at).toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+            received={message.sender_id !== currentUserId}
           />
         ))}
+        <div ref={messagesEnd} />
       </div>
-
-      <MessageInput onSendMessage={handleSendMessage} />
+      <MessageInput
+        onSendMessage={handleSendMessage}
+        isSending={sending}
+      />
     </main>
   );
 }

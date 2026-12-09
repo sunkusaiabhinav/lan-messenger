@@ -1,50 +1,38 @@
 
 import { useState } from "react";
-import {
-  Paperclip,
-  Smile,
-  Mic,
-  Send,
-} from "lucide-react";
+import { Send } from "lucide-react";
 
-function MessageInput({ onSendMessage }) {
+function MessageInput({ onSendMessage, isSending }) {
   const [text, setText] = useState("");
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
 
     const message = text.trim();
 
-    if (!message) return;
+    if (!message || isSending) return;
 
-    onSendMessage(message);
-    setText("");
+    if (await onSendMessage(message)) {
+      setText("");
+    }
   }
 
   return (
     <form className="message-input" onSubmit={handleSubmit}>
-      <button type="button" title="Attach file">
-        <Paperclip />
-      </button>
-
-      <button type="button" title="Emoji">
-        <Smile />
-      </button>
-
       <input
         value={text}
         onChange={(event) => setText(event.target.value)}
         placeholder="Type a message..."
+        aria-label="Message"
+        maxLength={4000}
       />
-
-      <button type="button" title="Record voice">
-        <Mic />
-      </button>
 
       <button
         type="submit"
         className="send-button"
         title="Send message"
+        aria-label="Send message"
+        disabled={isSending || !text.trim()}
       >
         <Send />
       </button>

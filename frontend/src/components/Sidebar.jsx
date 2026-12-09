@@ -1,19 +1,50 @@
 
+import { useEffect, useRef, useState } from "react";
 import {
   MessageCircle,
   Search,
-  Settings,
+  LogOut,
   Plus,
 } from "lucide-react";
 
-const contacts = [
-  { id: 1, name: "Abhinav", message: "Hey! How are you?", time: "10:30", online: true },
-  { id: 2, name: "Rahul", message: "File received successfully", time: "09:45", online: true },
-  { id: 3, name: "Priya", message: "See you tomorrow!", time: "Yesterday", online: false },
-  { id: 4, name: "Kiran", message: "Let's discuss the project", time: "Yesterday", online: false },
-];
+function Sidebar({
+  conversations,
+  currentUser,
+  selectedChat,
+  onSelectChat,
+  onLogout,
+  onSearchUsers,
+  searchResults,
+  searchLoading,
+  searchError,
+  onStartConversation,
+  conversationLoading,
+  conversationError,
+}) {
+  const [query, setQuery] = useState("");
+  const [newChatMode, setNewChatMode] = useState(false);
+  const searchInput = useRef(null);
+  const normalizedQuery = query.trim();
 
-function Sidebar({ selectedChat, onSelectChat }) {
+  useEffect(() => {
+    const timeoutId = window.setTimeout(() => {
+      onSearchUsers(
+        normalizedQuery.length >= 2 ? normalizedQuery : ""
+      );
+    }, 250);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [normalizedQuery, onSearchUsers]);
+
+  async function startConversation(user) {
+    const started = await onStartConversation(user);
+    if (!started) return;
+    setQuery("");
+    setNewChatMode(false);
+  }
+
+  const showingSearchResults = normalizedQuery.length >= 2;
+
   return (
     <aside className="sidebar">
       <div className="sidebar-header">
@@ -21,40 +52,129 @@ function Sidebar({ selectedChat, onSelectChat }) {
           <MessageCircle size={27} />
           <h2>Messenger</h2>
         </div>
-        <Settings size={20} />
       </div>
 
       <div className="search-box">
         <Search size={18} />
-        <input placeholder="Search conversations..." />
-        <Plus size={19} />
+        <input
+          ref={searchInput}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onFocus={() => setNewChatMode(true)}
+          placeholder="Search people to chat..."
+          aria-label="Search users"
+        />
+        <button
+          type="button"
+          title="Start a new chat"
+          aria-label="Start a new chat"
+          onClick={() => {
+            setNewChatMode(true);
+            searchInput.current?.focus();
+          }}
+        >
+          <Plus size={19} />
+        </button>
       </div>
 
-      <h3 className="section-title">MESSAGES</h3>
+      <h3 className="section-title">
+        {showingSearchResults || newChatMode ? "FIND PEOPLE" : "MESSAGES"}
+      </h3>
 
       <div className="contact-list">
-        {contacts.map((contact) => (
-          <div
-            key={contact.id}
-            className={`contact ${
-              selectedChat.id === contact.id ? "active" : ""
-            }`}
-            onClick={() => onSelectChat(contact)}
-          >
-            <div className="avatar">
-              {contact.name[0]}
-              {contact.online && <span className="online-dot" />}
-            </div>
+        {showingSearchResults ? (
+          <>
+            {searchLoading && (
+              <p className="sidebar-message">Searching users...</p>
+            )}
+            {searchError && (
+              <p className="sidebar-message sidebar-error" role="alert">
+                {searchError}
+              </p>
+            )}
+            {!searchLoading &&
+              !searchError &&
+              searchResults.length === 0 && (
+                <p className="sidebar-message">No users found.</p>
+              )}
+            {searchResults.map((user) => (
+              <button
+                type="button"
+                key={user.id}
+                className="contact search-result"
+                onClick={() => startConversation(user)}
+              >
+                <span className="avatar">{user.username[0]}</span>
+                <span className="contact-info">
+                  <strong>{user.username}</strong>
+                  <span className="contact-subtitle">Start a conversation</span>
+                </span>
+              </button>
+            ))}
+          </>
+        ) : (
+          <>
+            {conversationLoading && (
+              <p className="sidebar-message">Loading conversations...</p>
+            )}
+            {conversationError && (
+              <p className="sidebar-message sidebar-error" role="alert">
+                {conversationError}
+              </p>
+            )}
+            {!conversationLoading &&
+              !conversationError &&
+              conversations.length === 0 && (
+                <p className="sidebar-message">
+                  No conversations yet. Search for someone to start a chat.
+                </p>
+              )}
+            {conversations.map((conversation) => {
+              const name = conversation.other_user.username;
 
-            <div className="contact-info">
-              <strong>{contact.name}</strong>
-              <p>{contact.message}</p>
-            </div>
-
-            <span className="contact-time">{contact.time}</span>
-          </div>
-        ))}
+              return (
+                <button
+                  type="button"
+                  key={conversation.id}
+                  className={`contact ${
+                    selectedChat?.id === conversation.id ? "active" : ""
+                  }`}
+                  onClick={() => onSelectChat(conversation)}
+                >
+                  <span className="avatar">{name[0]}</span>
+                  <span className="contact-info">
+                    <strong>{name}</strong>
+                    <span className="contact-subtitle">Direct message</span>
+                  </span>
+                </button>
+              );
+            })}
+          </>
+        )}
       </div>
+
+      <footer className="account-panel">
+        <div className="avatar account-avatar" aria-hidden="true">
+          {currentUser.username[0].toUpperCase()}
+        </div>
+        <div className="account-details">
+          <strong title={currentUser.username}>{currentUser.username}</strong>
+          <span title={currentUser.email}>{currentUser.email}</span>
+          <small>
+            <span className="session-dot" />
+            Signed in
+          </small>
+        </div>
+        <button
+          type="button"
+          className="account-signout"
+          title="Sign out"
+          aria-label={`Sign out ${currentUser.username}`}
+          onClick={onLogout}
+        >
+          <LogOut size={18} />
+        </button>
+      </footer>
     </aside>
   );
 }
