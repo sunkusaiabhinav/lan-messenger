@@ -1,18 +1,69 @@
 import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.conversation import ConversationMember
-from app.models.message import Message
+from app.models.message import (
+    Message,
+    MessageAttachment,
+    MessageDeletion,
+    MessageEdit,
+    MessageReceipt,
+    MessageReaction,
+    MessageReference,
+)
 from app.models.user import User
+from app.services.attachment_storage import (
+    get_attachment_path,
+    remove_attachment,
+    save_attachment,
+)
+from app.services.notification_service import (
+    create_conversation_notifications,
+)
 
 
 logger = logging.getLogger(__name__)
 
 
 class ConversationNotFound(Exception):
+    pass
+
+
+class MessageNotFound(Exception):
+    pass
+
+
+class MessageActionForbidden(Exception):
+    pass
+
+
+class MessageAlreadyDeleted(Exception):
+    pass
+
+
+class MessageNotDeleted(Exception):
+    pass
+
+
+class MessageUndoExpired(Exception):
+    pass
+
+
+class MessageHasNoText(Exception):
+    pass
+
+
+class AttachmentNotFound(Exception):
+    pass
+
+
+class AttachmentFileMissing(Exception):
     pass
 
 
@@ -37,22 +88,26 @@ def get_conversation_messages(
     user_id: int,
     limit: int,
     before_id: int | None = None,
-) -> list[tuple[Message, str]]:
+    search: str | None = None,
+) -> list[tuple[Message, str, MessageDeletion | None]]:
     _require_membership(db, conversation_id, user_id)
 
     statement = (
-        select(Message, User.username)
+        select(Message, User.username, MessageDeletion)
         .join(User, User.id == Message.sender_id)
+        .outerjoin(MessageDeletion, MessageDeletion.message_id == Message.id)
         .where(Message.conversation_id == conversation_id)
     )
     if before_id is not None:
         statement = statement.where(Message.id < before_id)
+    if search:
+        statement = statement.where(Message.content.ilike(f"%{search}%"))
 
     rows = db.execute(
         statement.order_by(Message.id.desc()).limit(limit)
     ).all()
 
-    return [(row[0], row[1]) for row in reversed(rows)]
+    return [(row[0], row[1], row[2]) for row in reversed(rows)]
 
 
 def create_conversation_message(
@@ -60,8 +115,23 @@ def create_conversation_message(
     conversation_id: int,
     current_user: User,
     content: str,
+    reply_to_message_id: int | None = None,
 ) -> tuple[Message, str]:
     _require_membership(db, conversation_id, current_user.id)
+
+    reference = None
+    if reply_to_message_id is not None:
+        source_message, _, deletion = _get_conversation_message(
+            db,
+            conversation_id,
+            reply_to_message_id,
+        )
+        if deletion is not None:
+            raise MessageAlreadyDeleted
+        reference = MessageReference(
+            source_message_id=source_message.id,
+            reference_type="reply",
+        )
 
     message = Message(
         conversation_id=conversation_id,
@@ -71,6 +141,17 @@ def create_conversation_message(
     db.add(message)
 
     try:
+        if reference is not None:
+            db.flush()
+            reference.message_id = message.id
+            db.add(reference)
+        create_conversation_notifications(
+            db,
+            conversation_id,
+            current_user.id,
+            "message",
+            f"{current_user.username}: {content}",
+        )
         db.commit()
         db.refresh(message)
     except SQLAlchemyError:
@@ -90,3 +171,618 @@ def create_conversation_message(
         current_user.id,
     )
     return message, current_user.username
+
+
+def edit_conversation_message(
+    db: Session,
+    conversation_id: int,
+    message_id: int,
+    current_user: User,
+    content: str,
+) -> tuple[Message, str, datetime]:
+    _require_membership(db, conversation_id, current_user.id)
+    message, sender_username, deletion = _get_conversation_message(
+        db,
+        conversation_id,
+        message_id,
+    )
+    if message.sender_id != current_user.id:
+        raise MessageActionForbidden
+    if deletion is not None:
+        raise MessageAlreadyDeleted
+
+    edited_at = datetime.now(timezone.utc)
+    message.content = content
+    edit = db.get(MessageEdit, message.id)
+    if edit is None:
+        db.add(MessageEdit(message_id=message.id, edited_at=edited_at))
+    else:
+        edit.edited_at = edited_at
+
+    try:
+        db.commit()
+        db.refresh(message)
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception(
+            "Database error while editing message. Message ID: %s, "
+            "conversation ID: %s, user ID: %s",
+            message_id,
+            conversation_id,
+            current_user.id,
+        )
+        raise
+
+    logger.info(
+        "Message edited. Message ID: %s, conversation ID: %s, user ID: %s",
+        message_id,
+        conversation_id,
+        current_user.id,
+    )
+    return message, sender_username, edited_at
+
+
+def forward_conversation_message(
+    db: Session,
+    source_conversation_id: int,
+    target_conversation_id: int,
+    message_id: int,
+    current_user: User,
+) -> tuple[Message, str]:
+    _require_membership(db, source_conversation_id, current_user.id)
+    _require_membership(db, target_conversation_id, current_user.id)
+    source_message, _, deletion = _get_conversation_message(
+        db,
+        source_conversation_id,
+        message_id,
+    )
+    if deletion is not None:
+        raise MessageAlreadyDeleted
+    source_attachments = db.scalars(
+        select(MessageAttachment).where(
+            MessageAttachment.message_id == source_message.id
+        )
+    ).all()
+    if not source_message.content and not source_attachments:
+        raise MessageHasNoText
+
+    message = Message(
+        conversation_id=target_conversation_id,
+        sender_id=current_user.id,
+        content=source_message.content,
+    )
+    db.add(message)
+    copied_storage_keys: list[str] = []
+    try:
+        db.flush()
+        for source_attachment in source_attachments:
+            attachment_content = get_attachment_path(
+                source_attachment.storage_key
+            ).read_bytes()
+            storage_key = uuid.uuid4().hex
+            save_attachment(storage_key, attachment_content)
+            copied_storage_keys.append(storage_key)
+            db.add(
+                MessageAttachment(
+                    message_id=message.id,
+                    storage_key=storage_key,
+                    filename=source_attachment.filename,
+                    media_type=source_attachment.media_type,
+                    size_bytes=source_attachment.size_bytes,
+                )
+            )
+        db.add(
+            MessageReference(
+                message_id=message.id,
+                source_message_id=source_message.id,
+                reference_type="forward",
+            )
+        )
+        create_conversation_notifications(
+            db,
+            target_conversation_id,
+            current_user.id,
+            "message",
+            (
+                f"{current_user.username}: {source_message.content}"
+                if source_message.content
+                else f"{current_user.username} forwarded an attachment"
+            ),
+        )
+        db.commit()
+        db.refresh(message)
+    except OSError:
+        db.rollback()
+        for storage_key in copied_storage_keys:
+            try:
+                remove_attachment(storage_key)
+            except OSError:
+                logger.exception(
+                    "Could not remove incomplete forwarded attachment. "
+                    "Storage key: %s",
+                    storage_key,
+                )
+        logger.exception(
+            "Filesystem error while forwarding message. Message ID: %s, "
+            "source conversation ID: %s, target conversation ID: %s, "
+            "user ID: %s",
+            message_id,
+            source_conversation_id,
+            target_conversation_id,
+            current_user.id,
+        )
+        raise
+    except SQLAlchemyError:
+        db.rollback()
+        for storage_key in copied_storage_keys:
+            try:
+                remove_attachment(storage_key)
+            except OSError:
+                logger.exception(
+                    "Could not remove forwarded attachment after database "
+                    "failure. Storage key: %s",
+                    storage_key,
+                )
+        logger.exception(
+            "Database error while forwarding message. Message ID: %s, "
+            "source conversation ID: %s, target conversation ID: %s, "
+            "user ID: %s",
+            message_id,
+            source_conversation_id,
+            target_conversation_id,
+            current_user.id,
+        )
+        raise
+
+    logger.info(
+        "Message forwarded. Source message ID: %s, new message ID: %s, "
+        "target conversation ID: %s, user ID: %s",
+        message_id,
+        message.id,
+        target_conversation_id,
+        current_user.id,
+    )
+    return message, current_user.username
+
+
+def toggle_message_reaction(
+    db: Session,
+    conversation_id: int,
+    message_id: int,
+    current_user: User,
+    emoji: str,
+) -> tuple[Message, str]:
+    _require_membership(db, conversation_id, current_user.id)
+    message, sender_username, deletion = _get_conversation_message(
+        db,
+        conversation_id,
+        message_id,
+    )
+    if deletion is not None:
+        raise MessageAlreadyDeleted
+
+    reaction = db.scalar(
+        select(MessageReaction).where(
+            MessageReaction.message_id == message_id,
+            MessageReaction.user_id == current_user.id,
+            MessageReaction.emoji == emoji,
+        )
+    )
+    if reaction is None:
+        db.add(
+            MessageReaction(
+                message_id=message_id,
+                user_id=current_user.id,
+                emoji=emoji,
+            )
+        )
+    else:
+        db.delete(reaction)
+
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception(
+            "Database error while toggling reaction. Message ID: %s, "
+            "conversation ID: %s, user ID: %s",
+            message_id,
+            conversation_id,
+            current_user.id,
+        )
+        raise
+
+    logger.info(
+        "Message reaction toggled. Message ID: %s, conversation ID: %s, "
+        "user ID: %s",
+        message_id,
+        conversation_id,
+        current_user.id,
+    )
+    return message, sender_username
+
+
+def mark_message_receipts(
+    db: Session,
+    conversation_id: int,
+    user_id: int,
+    message_ids: list[int],
+    status: str,
+) -> list[int]:
+    _require_membership(db, conversation_id, user_id)
+    if status not in {"delivered", "read"}:
+        raise ValueError("Invalid message receipt status")
+    if not message_ids:
+        return []
+
+    messages = db.scalars(
+        select(Message).where(
+            Message.id.in_(set(message_ids)),
+            Message.conversation_id == conversation_id,
+            Message.sender_id != user_id,
+        )
+    ).all()
+    now = datetime.now(timezone.utc)
+    for message in messages:
+        receipt = db.scalar(
+            select(MessageReceipt).where(
+                MessageReceipt.message_id == message.id,
+                MessageReceipt.user_id == user_id,
+            )
+        )
+        if receipt is None:
+            receipt = MessageReceipt(
+                message_id=message.id,
+                user_id=user_id,
+                status=status,
+                delivered_at=now,
+                read_at=now if status == "read" else None,
+            )
+            db.add(receipt)
+            continue
+
+        if receipt.delivered_at is None:
+            receipt.delivered_at = now
+        if status == "read":
+            receipt.status = "read"
+            receipt.read_at = receipt.read_at or now
+
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception(
+            "Database error while updating message receipts. "
+            "Conversation ID: %s, user ID: %s",
+            conversation_id,
+            user_id,
+        )
+        raise
+
+    return [message.id for message in messages]
+
+
+def _safe_attachment_filename(filename: str) -> str:
+    filename = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    filename = "".join(
+        character
+        for character in filename
+        if character.isprintable() and ord(character) >= 32
+    )
+    filename = filename.strip().strip(".")
+    return filename[:255] or "attachment"
+
+
+def _detect_safe_image_type(content: bytes) -> str:
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if content.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if content.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if (
+        len(content) >= 12
+        and content[:4] == b"RIFF"
+        and content[8:12] == b"WEBP"
+    ):
+        return "image/webp"
+    return "application/octet-stream"
+
+
+def create_message_attachment(
+    db: Session,
+    conversation_id: int,
+    current_user: User,
+    filename: str,
+    content: bytes,
+) -> tuple[Message, str, MessageAttachment]:
+    _require_membership(db, conversation_id, current_user.id)
+    if not content:
+        raise ValueError("Attachment cannot be empty")
+
+    safe_filename = _safe_attachment_filename(filename)
+    storage_key = uuid.uuid4().hex
+    message = Message(
+        conversation_id=conversation_id,
+        sender_id=current_user.id,
+        content="",
+    )
+    try:
+        save_attachment(storage_key, content)
+        db.add(message)
+        db.flush()
+        attachment = MessageAttachment(
+            message_id=message.id,
+            storage_key=storage_key,
+            filename=safe_filename,
+            media_type=_detect_safe_image_type(content),
+            size_bytes=len(content),
+        )
+        db.add(attachment)
+        create_conversation_notifications(
+            db,
+            conversation_id,
+            current_user.id,
+            "attachment",
+            f"{current_user.username} sent an attachment",
+        )
+        db.commit()
+        db.refresh(message)
+        db.refresh(attachment)
+    except OSError:
+        db.rollback()
+        logger.exception(
+            "Filesystem error while saving attachment. Conversation ID: %s, "
+            "sender ID: %s",
+            conversation_id,
+            current_user.id,
+        )
+        try:
+            remove_attachment(storage_key)
+        except OSError:
+            logger.exception(
+                "Could not remove incomplete attachment upload. "
+                "Storage key: %s",
+                storage_key,
+            )
+        raise
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception(
+            "Database error while saving attachment. Conversation ID: %s, "
+            "sender ID: %s",
+            conversation_id,
+            current_user.id,
+        )
+        try:
+            remove_attachment(storage_key)
+        except OSError:
+            logger.exception(
+                "Could not remove attachment after database failure. "
+                "Storage key: %s",
+                storage_key,
+            )
+        raise
+
+    logger.info(
+        "Message attachment saved. Message ID: %s, attachment ID: %s, "
+        "conversation ID: %s, sender ID: %s, size: %s",
+        message.id,
+        attachment.id,
+        conversation_id,
+        current_user.id,
+        attachment.size_bytes,
+    )
+    return message, current_user.username, attachment
+
+
+def get_conversation_attachment(
+    db: Session,
+    conversation_id: int,
+    message_id: int,
+    attachment_id: int,
+    user_id: int,
+) -> tuple[MessageAttachment, Path]:
+    _require_membership(db, conversation_id, user_id)
+    attachment = db.scalar(
+        select(MessageAttachment)
+        .join(Message, Message.id == MessageAttachment.message_id)
+        .outerjoin(
+            MessageDeletion,
+            MessageDeletion.message_id == Message.id,
+        )
+        .where(
+            MessageAttachment.id == attachment_id,
+            Message.id == message_id,
+            Message.conversation_id == conversation_id,
+            MessageDeletion.message_id.is_(None),
+        )
+    )
+    if attachment is None:
+        raise AttachmentNotFound
+
+    path = get_attachment_path(attachment.storage_key)
+    if not path.is_file():
+        raise AttachmentFileMissing
+    return attachment, path
+
+
+def expire_deleted_message_backups(
+    db: Session,
+    now: datetime | None = None,
+) -> int:
+    current_time = now or datetime.now(timezone.utc)
+    expired_message_ids = list(
+        db.scalars(
+            select(MessageDeletion.message_id)
+            .where(MessageDeletion.undo_until <= current_time)
+            .where(
+                or_(
+                    MessageDeletion.original_content.is_not(None),
+                    MessageDeletion.message_id.in_(
+                        select(MessageAttachment.message_id)
+                    ),
+                )
+            )
+        ).all()
+    )
+    if not expired_message_ids:
+        return 0
+
+    expired_attachments = db.scalars(
+        select(MessageAttachment).where(
+            MessageAttachment.message_id.in_(expired_message_ids)
+        )
+    ).all()
+    result = db.execute(
+        update(MessageDeletion)
+        .where(
+            MessageDeletion.message_id.in_(expired_message_ids),
+            MessageDeletion.undo_until <= current_time,
+            MessageDeletion.original_content.is_not(None),
+        )
+        .values(original_content=None)
+    )
+    db.commit()
+
+    removed_attachments = 0
+    for attachment in expired_attachments:
+        try:
+            remove_attachment(attachment.storage_key)
+        except OSError:
+            logger.exception(
+                "Could not remove expired message attachment. "
+                "Attachment ID: %s, message ID: %s",
+                attachment.id,
+                attachment.message_id,
+            )
+            continue
+
+        db.delete(attachment)
+        removed_attachments += 1
+
+    if removed_attachments:
+        db.commit()
+
+    return result.rowcount or 0
+
+
+def _get_conversation_message(
+    db: Session,
+    conversation_id: int,
+    message_id: int,
+) -> tuple[Message, str, MessageDeletion | None]:
+    row = db.execute(
+        select(Message, User.username, MessageDeletion)
+        .join(User, User.id == Message.sender_id)
+        .outerjoin(MessageDeletion, MessageDeletion.message_id == Message.id)
+        .where(
+            Message.id == message_id,
+            Message.conversation_id == conversation_id,
+        )
+    ).first()
+    if row is None:
+        raise MessageNotFound
+
+    return row[0], row[1], row[2]
+
+
+def delete_conversation_message(
+    db: Session,
+    conversation_id: int,
+    message_id: int,
+    current_user: User,
+) -> tuple[Message, str, MessageDeletion]:
+    _require_membership(db, conversation_id, current_user.id)
+    expire_deleted_message_backups(db)
+    message, sender_username, deletion = _get_conversation_message(
+        db,
+        conversation_id,
+        message_id,
+    )
+    if message.sender_id != current_user.id:
+        raise MessageActionForbidden
+    if deletion is not None:
+        raise MessageAlreadyDeleted
+
+    deleted_at = datetime.now(timezone.utc)
+    deletion = MessageDeletion(
+        message_id=message.id,
+        deleted_at=deleted_at,
+        undo_until=deleted_at + timedelta(minutes=10),
+        original_content=message.content,
+    )
+    message.content = ""
+    db.add(deletion)
+
+    try:
+        db.commit()
+        db.refresh(message)
+        db.refresh(deletion)
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception(
+            "Database error while deleting message. Message ID: %s, "
+            "conversation ID: %s, sender ID: %s",
+            message_id,
+            conversation_id,
+            current_user.id,
+        )
+        raise
+
+    logger.info(
+        "Message deleted for everyone. Message ID: %s, conversation ID: %s, "
+        "sender ID: %s, undo deadline: %s",
+        message.id,
+        conversation_id,
+        current_user.id,
+        deletion.undo_until.isoformat(),
+    )
+    return message, sender_username, deletion
+
+
+def undo_conversation_message_deletion(
+    db: Session,
+    conversation_id: int,
+    message_id: int,
+    current_user: User,
+) -> tuple[Message, str]:
+    _require_membership(db, conversation_id, current_user.id)
+    expire_deleted_message_backups(db)
+    message, sender_username, deletion = _get_conversation_message(
+        db,
+        conversation_id,
+        message_id,
+    )
+    if message.sender_id != current_user.id:
+        raise MessageActionForbidden
+    if deletion is None:
+        raise MessageNotDeleted
+    if deletion.original_content is None:
+        raise MessageUndoExpired
+
+    message.content = deletion.original_content
+    db.delete(deletion)
+
+    try:
+        db.commit()
+        db.refresh(message)
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception(
+            "Database error while restoring message. Message ID: %s, "
+            "conversation ID: %s, sender ID: %s",
+            message_id,
+            conversation_id,
+            current_user.id,
+        )
+        raise
+
+    logger.info(
+        "Message deletion undone. Message ID: %s, conversation ID: %s, "
+        "sender ID: %s",
+        message.id,
+        conversation_id,
+        current_user.id,
+    )
+    return message, sender_username

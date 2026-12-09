@@ -44,21 +44,189 @@ export function createDirectConversation(token, userId) {
   });
 }
 
-export function getMessages(token, conversationId) {
+export function createGroup(token, name, userIds) {
+  return request("/api/v1/conversations/groups", token, {
+    method: "POST",
+    body: JSON.stringify({ name, user_ids: userIds }),
+  });
+}
+
+export function getGroupMembers(token, conversationId) {
   return request(
-    `/api/v1/conversations/${conversationId}/messages`,
+    `/api/v1/conversations/${conversationId}/members`,
     token
   );
 }
 
-export function sendMessage(token, conversationId, content) {
+export function inviteGroupMember(token, conversationId, userId) {
+  return request(
+    `/api/v1/conversations/${conversationId}/members`,
+    token,
+    {
+      method: "POST",
+      body: JSON.stringify({ user_id: userId }),
+    }
+  );
+}
+
+export function removeGroupMember(token, conversationId, userId) {
+  return request(
+    `/api/v1/conversations/${conversationId}/members/${userId}`,
+    token,
+    { method: "DELETE" }
+  );
+}
+
+export function leaveGroup(token, conversationId) {
+  return request(
+    `/api/v1/conversations/${conversationId}/leave`,
+    token,
+    { method: "POST" }
+  );
+}
+
+export function getNotifications(token) {
+  return request("/api/v1/notifications?limit=50", token);
+}
+
+export function markNotificationRead(token, notificationId) {
+  return request(
+    `/api/v1/notifications/${notificationId}/read`,
+    token,
+    { method: "POST" }
+  );
+}
+
+export function markAllNotificationsRead(token) {
+  return request("/api/v1/notifications/read-all", token, {
+    method: "POST",
+  });
+}
+
+export function getMessages(
+  token,
+  conversationId,
+  { beforeId, search } = {}
+) {
+  const params = new URLSearchParams();
+  if (beforeId) params.set("before_id", beforeId);
+  if (search) params.set("search", search);
+  const query = params.size > 0 ? `?${params.toString()}` : "";
+  return request(
+    `/api/v1/conversations/${conversationId}/messages${query}`,
+    token
+  );
+}
+
+export function sendMessage(
+  token,
+  conversationId,
+  content,
+  replyToMessageId
+) {
   return request(
     `/api/v1/conversations/${conversationId}/messages`,
     token,
     {
       method: "POST",
+      body: JSON.stringify({
+        content,
+        reply_to_message_id: replyToMessageId || null,
+      }),
+    }
+  );
+}
+
+export function editMessage(token, conversationId, messageId, content) {
+  return request(
+    `/api/v1/conversations/${conversationId}/messages/${messageId}`,
+    token,
+    {
+      method: "PATCH",
       body: JSON.stringify({ content }),
     }
+  );
+}
+
+export function forwardMessage(
+  token,
+  sourceConversationId,
+  messageId,
+  targetConversationId
+) {
+  return request(
+    `/api/v1/conversations/${sourceConversationId}/messages/${messageId}/forward`,
+    token,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        target_conversation_id: targetConversationId,
+      }),
+    }
+  );
+}
+
+export function toggleMessageReaction(
+  token,
+  conversationId,
+  messageId,
+  emoji
+) {
+  return request(
+    `/api/v1/conversations/${conversationId}/messages/${messageId}/reactions`,
+    token,
+    {
+      method: "POST",
+      body: JSON.stringify({ emoji }),
+    }
+  );
+}
+
+export function uploadMessageAttachment(token, conversationId, file) {
+  const filename = encodeURIComponent(file.name);
+  return request(
+    `/api/v1/conversations/${conversationId}/messages/attachments?filename=${filename}`,
+    token,
+    {
+      method: "POST",
+      body: file,
+      headers: {
+        "Content-Type": file.type || "application/octet-stream",
+      },
+    }
+  );
+}
+
+export async function fetchMessageAttachment(token, downloadUrl) {
+  const response = await fetch(`${API_BASE_URL}${downloadUrl}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    const detail =
+      typeof data?.detail === "string" ? data.detail : "Download failed";
+    throw new Error(detail);
+  }
+
+  return response.blob();
+}
+
+export function deleteMessageForEveryone(token, conversationId, messageId) {
+  return request(
+    `/api/v1/conversations/${conversationId}/messages/${messageId}`,
+    token,
+    { method: "DELETE" }
+  );
+}
+
+export function undoMessageDeletion(token, conversationId, messageId) {
+  return request(
+    `/api/v1/conversations/${conversationId}/messages/${messageId}/undo-delete`,
+    token,
+    { method: "POST" }
   );
 }
 

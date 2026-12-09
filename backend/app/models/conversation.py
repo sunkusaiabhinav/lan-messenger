@@ -59,3 +59,22 @@ class ConversationMember(Base):
         server_default=func.now(),
         nullable=False,
     )
+
+
+class GroupConversation(Base):
+    __tablename__ = "group_conversations"
+
+    conversation_id: Mapped[int] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    name: Mapped[str] = mapped_column(
+        String(80),
+        nullable=False,
+    )
+
+    created_by: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )

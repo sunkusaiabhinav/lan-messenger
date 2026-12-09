@@ -1,22 +1,69 @@
 
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.exc import SQLAlchemyError
 
-from app.database import Base, engine
+from app.database import Base, SessionLocal, engine
 from app.models.conversation import Conversation, ConversationMember
-from app.models.message import Message
+from app.models.message import Message, MessageAttachment, MessageDeletion
 from app.models.user import User
 from app.routers.auth import router as auth_router
 from app.routers.conversations import router as conversations_router
 from app.routers.messages import router as messages_router
+from app.routers.notifications import router as notifications_router
 from app.routers.users import router as users_router
 from app.core.logging_config import setup_logging, get_logger
+from app.services.message_service import expire_deleted_message_backups
 
 setup_logging()
 
 logger = get_logger(__name__)
 
-app = FastAPI(title="LAN Messenger API")
+def _expire_message_backups() -> int:
+    db = SessionLocal()
+    try:
+        return expire_deleted_message_backups(db)
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+async def _message_deletion_cleanup_loop() -> None:
+    while True:
+        try:
+            expired_count = await asyncio.to_thread(_expire_message_backups)
+            if expired_count:
+                logger.info(
+                    "Expired undo data for %s deleted messages",
+                    expired_count,
+                )
+        except SQLAlchemyError:
+            logger.exception("Failed to expire deleted-message undo data")
+
+        await asyncio.sleep(30)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+    cleanup_task = asyncio.create_task(_message_deletion_cleanup_loop())
+    logger.info("LAN Messenger API started successfully")
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(title="LAN Messenger API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -36,12 +83,7 @@ app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(conversations_router)
 app.include_router(messages_router)
-
-
-@app.on_event("startup")
-def startup_event():
-    logger.info("LAN Messenger API started successfully")
-
+app.include_router(notifications_router)
 
 @app.get("/")
 def home():
