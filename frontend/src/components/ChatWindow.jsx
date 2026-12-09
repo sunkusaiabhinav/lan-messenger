@@ -1,6 +1,6 @@
 
 import { useEffect, useRef, useState } from "react";
-import { Phone, Video, MoreVertical } from "lucide-react";
+import { ArrowLeft, Phone, Video, MoreVertical } from "lucide-react";
 import MessageBubble from "./MessageBubble";
 import MessageInput from "./MessageInput";
 import {
@@ -21,7 +21,12 @@ function mergeMessages(currentMessages, incomingMessages) {
   return [...messagesById.values()].sort((first, second) => first.id - second.id);
 }
 
-function ChatWindow({ selectedChat, token, currentUserId }) {
+function ChatWindow({
+  selectedChat,
+  token,
+  currentUserId,
+  onBackToConversations,
+}) {
   if (!selectedChat) {
     return (
       <main className="chat-window empty-chat">
@@ -39,11 +44,17 @@ function ChatWindow({ selectedChat, token, currentUserId }) {
       selectedChat={selectedChat}
       token={token}
       currentUserId={currentUserId}
+      onBackToConversations={onBackToConversations}
     />
   );
 }
 
-function ConversationView({ selectedChat, token, currentUserId }) {
+function ConversationView({
+  selectedChat,
+  token,
+  currentUserId,
+  onBackToConversations,
+}) {
   const conversationId = selectedChat.id;
   const [messages, setMessages] = useState([]);
   const [messagesLoading, setMessagesLoading] = useState(true);
@@ -129,6 +140,14 @@ function ConversationView({ selectedChat, token, currentUserId }) {
   return (
     <main className="chat-window">
       <header className="chat-header">
+        <button
+          type="button"
+          className="mobile-back"
+          aria-label="Back to conversations"
+          onClick={onBackToConversations}
+        >
+          <ArrowLeft size={20} />
+        </button>
         <div className="chat-user">
           <div className="avatar">{selectedChat.name[0]}</div>
           <div>

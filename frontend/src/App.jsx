@@ -102,7 +102,7 @@ function MessengerApp() {
   }
 
   return (
-    <div className="messenger">
+    <div className={`messenger${selectedChat ? " has-selected-chat" : ""}`}>
       <Sidebar
         conversations={conversations}
         currentUser={user}
@@ -129,6 +129,7 @@ function MessengerApp() {
         }
         token={token}
         currentUserId={user.id}
+        onBackToConversations={() => setSelectedChat(null)}
       />
     </div>
   );
