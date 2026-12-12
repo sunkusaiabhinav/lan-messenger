@@ -12,16 +12,16 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  color-scheme: dark;
-  background: #192326;
-  color: #e6eeec;
+  color-scheme: light;
+  background: #f3f7fd;
+  color: #172a46;
 }
 
 body {
   min-width: 320px;
   min-height: 100vh;
-  background: #192326;
-  color: #e6eeec;
+  background: #f3f7fd;
+  color: #172a46;
 }
 
 button,

@@ -3,7 +3,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.models.account_security import AccountSecurity
 from app.models.user import User
+from app.models.user_profile import UserProfile
 from app.schemas.user import UserCreate
 from app.core.security import hash_password, verify_password
 from app.core.jwt import create_access_token
@@ -39,12 +41,29 @@ def register_user(db: Session, user_data: UserCreate):
         email=user_data.email,
         hashed_password=hashed_password
     )
-
-    # 4. Save user in PostgreSQL
+    security_answer = " ".join(
+        user_data.security_answer.casefold().split()
+    )
     db.add(new_user)
 
     try:
+        db.flush()
+        db.add_all(
+            [
+                AccountSecurity(
+                    user_id=new_user.id,
+                    security_question=user_data.security_question,
+                    security_answer_hash=hash_password(security_answer),
+                ),
+                UserProfile(
+                    user_id=new_user.id,
+                    first_name=user_data.first_name,
+                    last_name=user_data.last_name,
+                ),
+            ]
+        )
         db.commit()
+        db.refresh(new_user)
 
     except IntegrityError:
         db.rollback()
