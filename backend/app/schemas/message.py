@@ -92,3 +92,20 @@ class MessageResponse(BaseModel):
 
 class MessageListResponse(BaseModel):
     messages: list[MessageResponse]
+
+
+class PinnedMessageResponse(BaseModel):
+    id: int
+    conversation_id: int
+    sender_id: int
+    sender_username: str
+    content: str
+    created_at: datetime
+    pinned_by_id: int
+    pinned_by_username: str
+    pinned_at: datetime
+
+
+class PinnedMessageListResponse(BaseModel):
+    pinned_messages: list[PinnedMessageResponse]
+    can_pin: bool

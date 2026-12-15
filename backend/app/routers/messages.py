@@ -43,6 +43,8 @@ from app.schemas.message import (
     MessageReceiptResponse,
     MessageReferenceResponse,
     MessageResponse,
+    PinnedMessageListResponse,
+    PinnedMessageResponse,
 )
 from app.core.dependencies import get_current_user
 from app.core.config import settings
@@ -59,13 +61,17 @@ from app.services.message_service import (
     get_conversation_attachment,
     get_conversation_messages,
     mark_message_receipts,
+    get_conversation_pins,
+    pin_conversation_message,
     MessageActionForbidden,
     MessageAlreadyDeleted,
     MessageHasNoText,
+    MessagePinPermissionDenied,
     MessageNotDeleted,
     MessageNotFound,
     MessageUndoExpired,
     toggle_message_reaction,
+    unpin_conversation_message,
     undo_conversation_message_deletion,
 )
 from app.services.notification_service import (
@@ -373,6 +379,185 @@ async def list_messages(
             for message, username, deletion in messages
         ]
     )
+
+
+@router.get(
+    "/{conversation_id}/pinned-messages",
+    response_model=PinnedMessageListResponse,
+)
+def list_pinned_messages(
+    conversation_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PinnedMessageListResponse:
+    try:
+        pins, can_pin = get_conversation_pins(
+            db,
+            conversation_id,
+            current_user.id,
+        )
+    except ConversationNotFound:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found",
+        )
+    except SQLAlchemyError:
+        logger.exception(
+            "Failed to retrieve pinned messages. Conversation ID: %s, "
+            "user ID: %s",
+            conversation_id,
+            current_user.id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to retrieve pinned messages",
+        )
+
+    return PinnedMessageListResponse(
+        can_pin=can_pin,
+        pinned_messages=[
+            PinnedMessageResponse(
+                id=message.id,
+                conversation_id=message.conversation_id,
+                sender_id=message.sender_id,
+                sender_username=sender_username,
+                content=message.content,
+                created_at=message.created_at,
+                pinned_by_id=pin.pinned_by_id,
+                pinned_by_username=pinner_username,
+                pinned_at=pin.pinned_at,
+            )
+            for pin, message, sender_username, pinner_username in pins
+        ],
+    )
+
+
+@router.post(
+    "/{conversation_id}/messages/{message_id}/pin",
+    response_model=PinnedMessageResponse,
+)
+async def pin_message(
+    conversation_id: int,
+    message_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PinnedMessageResponse:
+    try:
+        pin, message, sender_username, pinner_username = (
+            pin_conversation_message(
+                db,
+                conversation_id,
+                message_id,
+                current_user,
+            )
+        )
+    except ConversationNotFound:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found",
+        )
+    except MessageNotFound:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Message not found",
+        )
+    except MessageAlreadyDeleted:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Deleted messages cannot be pinned",
+        )
+    except MessagePinPermissionDenied:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the group admin can pin messages",
+        )
+    except SQLAlchemyError:
+        logger.exception(
+            "Failed to pin message. Message ID: %s, conversation ID: %s, "
+            "user ID: %s",
+            message_id,
+            conversation_id,
+            current_user.id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to pin message",
+        )
+
+    response = PinnedMessageResponse(
+        id=message.id,
+        conversation_id=message.conversation_id,
+        sender_id=message.sender_id,
+        sender_username=sender_username,
+        content=message.content,
+        created_at=message.created_at,
+        pinned_by_id=pin.pinned_by_id,
+        pinned_by_username=pinner_username,
+        pinned_at=pin.pinned_at,
+    )
+    await connection_manager.broadcast(
+        conversation_id,
+        {
+            "type": "message_pinned",
+            "pin": response.model_dump(mode="json"),
+        },
+    )
+    return response
+
+
+@router.delete(
+    "/{conversation_id}/messages/{message_id}/pin",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def unpin_message(
+    conversation_id: int,
+    message_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    try:
+        removed = unpin_conversation_message(
+            db,
+            conversation_id,
+            message_id,
+            current_user,
+        )
+    except ConversationNotFound:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found",
+        )
+    except MessageNotFound:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Message not found",
+        )
+    except MessagePinPermissionDenied:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the group admin can unpin messages",
+        )
+    except SQLAlchemyError:
+        logger.exception(
+            "Failed to unpin message. Message ID: %s, conversation ID: %s, "
+            "user ID: %s",
+            message_id,
+            conversation_id,
+            current_user.id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to unpin message",
+        )
+
+    if removed:
+        await connection_manager.broadcast(
+            conversation_id,
+            {
+                "type": "message_unpinned",
+                "message_id": message_id,
+            },
+        )
 
 
 @router.post(

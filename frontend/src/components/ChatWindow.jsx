@@ -2,6 +2,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Pin,
+  PinOff,
   Phone,
   Search,
   Video,
@@ -17,8 +19,11 @@ import {
   editMessage,
   forwardMessage,
   getMessages,
+  getPinnedMessages,
+  pinMessage,
   sendMessage,
   toggleMessageReaction,
+  unpinMessage,
   undoMessageDeletion,
   uploadMessageAttachment,
 } from "../api/conversations";
@@ -33,6 +38,16 @@ function mergeMessages(currentMessages, incomingMessages) {
   });
 
   return [...messagesById.values()].sort((first, second) => first.id - second.id);
+}
+
+function mergePinnedMessage(currentPins, incomingPin) {
+  const pinsById = new Map(currentPins.map((pin) => [pin.id, pin]));
+  pinsById.set(incomingPin.id, incomingPin);
+  return [...pinsById.values()].sort(
+    (first, second) =>
+      new Date(second.pinned_at) - new Date(first.pinned_at) ||
+      second.id - first.id
+  );
 }
 
 function ChatWindow({
@@ -77,11 +92,16 @@ function ConversationView({
 }) {
   const conversationId = selectedChat.id;
   const [messages, setMessages] = useState([]);
+  const [pinnedMessages, setPinnedMessages] = useState([]);
+  const [canPinMessages, setCanPinMessages] = useState(false);
   const [messagesLoading, setMessagesLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [pendingMessageActionId, setPendingMessageActionId] = useState(null);
   const [replyTo, setReplyTo] = useState(null);
   const [groupManagerOpen, setGroupManagerOpen] = useState(false);
+  const [pinnedMessagesOpen, setPinnedMessagesOpen] = useState(false);
+  const [pendingJumpMessageId, setPendingJumpMessageId] = useState(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState(null);
   const [typingUser, setTypingUser] = useState("");
   const [searchText, setSearchText] = useState("");
   const [searchActive, setSearchActive] = useState(false);
@@ -95,9 +115,20 @@ function ConversationView({
   const typingTimer = useRef(null);
   const typingActive = useRef(false);
   const lastMessageId = useRef(null);
+  const jumpHighlightTimer = useRef(null);
 
   useEffect(() => {
     let active = true;
+
+    getPinnedMessages(token, conversationId)
+      .then(({ pinned_messages: pins, can_pin: canPin }) => {
+        if (!active) return;
+        setPinnedMessages(pins);
+        setCanPinMessages(canPin);
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message);
+      });
 
     getMessages(token, conversationId)
       .then(({ messages: history }) => {
@@ -150,6 +181,27 @@ function ConversationView({
             setMessages((currentMessages) =>
               mergeMessages(currentMessages, [event.message])
             );
+            if (event.type === "message_deleted") {
+              setPinnedMessages((currentPins) =>
+                currentPins.filter((pin) => pin.id !== event.message.id)
+              );
+            } else if (event.type === "message_updated") {
+              setPinnedMessages((currentPins) =>
+                currentPins.map((pin) =>
+                  pin.id === event.message.id
+                    ? { ...pin, content: event.message.content }
+                    : pin
+                )
+              );
+            }
+          } else if (event.type === "message_pinned" && event.pin) {
+            setPinnedMessages((currentPins) =>
+              mergePinnedMessage(currentPins, event.pin)
+            );
+          } else if (event.type === "message_unpinned") {
+            setPinnedMessages((currentPins) =>
+              currentPins.filter((pin) => pin.id !== event.message_id)
+            );
           } else if (
             event.type === "message_receipt" &&
             Array.isArray(event.message_ids)
@@ -191,11 +243,36 @@ function ConversationView({
       active = false;
       window.clearTimeout(socketTimer);
       window.clearTimeout(typingTimer.current);
+      window.clearTimeout(jumpHighlightTimer.current);
       typingActive.current = false;
       socketRef.current = null;
       socket?.close();
     };
   }, [conversationId, currentUserId, token]);
+
+  useEffect(() => {
+    if (pendingJumpMessageId === null) return undefined;
+    if (!messages.some((message) => message.id === pendingJumpMessageId)) {
+      return undefined;
+    }
+
+    const frameId = window.requestAnimationFrame(() => {
+      const target = document.getElementById(
+        `message-${pendingJumpMessageId}`
+      );
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        setHighlightedMessageId(pendingJumpMessageId);
+        window.clearTimeout(jumpHighlightTimer.current);
+        jumpHighlightTimer.current = window.setTimeout(
+          () => setHighlightedMessageId(null),
+          2200
+        );
+      }
+      setPendingJumpMessageId(null);
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [messages, pendingJumpMessageId]);
 
   useEffect(() => {
     const area = messagesArea.current;
@@ -365,6 +442,9 @@ function ConversationView({
       setMessages((currentMessages) =>
         mergeMessages(currentMessages, [message])
       );
+      setPinnedMessages((currentPins) =>
+        currentPins.filter((pin) => pin.id !== messageId)
+      );
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -403,6 +483,11 @@ function ConversationView({
       );
       setMessages((currentMessages) =>
         mergeMessages(currentMessages, [message])
+      );
+      setPinnedMessages((currentPins) =>
+        currentPins.map((pin) =>
+          pin.id === messageId ? { ...pin, content: message.content } : pin
+        )
       );
       return true;
     } catch (requestError) {
@@ -448,6 +533,64 @@ function ConversationView({
     }
   }
 
+  async function handlePinMessage(messageId) {
+    setPendingMessageActionId(messageId);
+    setError("");
+    try {
+      const pin = await pinMessage(token, conversationId, messageId);
+      setPinnedMessages((currentPins) =>
+        mergePinnedMessage(currentPins, pin)
+      );
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPendingMessageActionId(null);
+    }
+  }
+
+  async function handleUnpinMessage(messageId) {
+    setPendingMessageActionId(messageId);
+    setError("");
+    try {
+      await unpinMessage(token, conversationId, messageId);
+      setPinnedMessages((currentPins) =>
+        currentPins.filter((pin) => pin.id !== messageId)
+      );
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPendingMessageActionId(null);
+    }
+  }
+
+  async function handleJumpToPinnedMessage(messageId) {
+    setPinnedMessagesOpen(false);
+    setPendingJumpMessageId(messageId);
+    if (messages.some((message) => message.id === messageId)) return;
+
+    setSearchActive(false);
+    setSearchText("");
+    setMessagesLoading(true);
+    setError("");
+    try {
+      const { messages: page } = await getMessages(
+        token,
+        conversationId,
+        { beforeId: messageId + 1 }
+      );
+      if (!page.some((message) => message.id === messageId)) {
+        throw new Error("Pinned message could not be found in conversation history.");
+      }
+      setMessages(page);
+      setHasOlderMessages(page.length === 50);
+    } catch (requestError) {
+      setPendingJumpMessageId(null);
+      setError(requestError.message);
+    } finally {
+      setMessagesLoading(false);
+    }
+  }
+
   return (
     <main className="chat-window">
       <header className="chat-header">
@@ -472,6 +615,16 @@ function ConversationView({
         </div>
 
         <div className="chat-actions">
+          <button
+            type="button"
+            className="pinned-messages-toggle"
+            onClick={() => setPinnedMessagesOpen(true)}
+            aria-label={`View pinned messages, ${pinnedMessages.length} pinned`}
+            title="View pinned messages"
+          >
+            <Pin size={16} />
+            <span>Pinned {pinnedMessages.length}</span>
+          </button>
           <form className="conversation-search" onSubmit={handleSearchSubmit}>
             <input
               value={searchText}
@@ -532,6 +685,94 @@ function ConversationView({
         </div>
       </header>
 
+      {pinnedMessages.length > 0 && (
+        <section className="pinned-messages-strip" aria-label="Pinned messages">
+          <div className="pinned-messages-strip-heading">
+            <Pin size={15} />
+            <strong>Pinned messages</strong>
+            <button
+              type="button"
+              onClick={() => setPinnedMessagesOpen(true)}
+            >
+              View all
+            </button>
+          </div>
+          <div className="pinned-messages-strip-list">
+            {pinnedMessages.slice(0, 3).map((pin) => (
+              <button
+                type="button"
+                key={pin.id}
+                className="pinned-message-preview"
+                onClick={() => handleJumpToPinnedMessage(pin.id)}
+              >
+                <strong>{pin.sender_username}</strong>
+                <span>{pin.content || "Attachment"}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {pinnedMessagesOpen && (
+        <div className="pinned-messages-backdrop">
+          <section
+            className="pinned-messages-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pinned-messages-title"
+          >
+            <header>
+              <div>
+                <h2 id="pinned-messages-title">Pinned messages</h2>
+                <span>{pinnedMessages.length} in this conversation</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPinnedMessagesOpen(false)}
+                aria-label="Close pinned messages"
+              >
+                <X size={19} />
+              </button>
+            </header>
+            <div className="pinned-messages-list">
+              {pinnedMessages.map((pin) => (
+                <div className="pinned-message-item" key={pin.id}>
+                  <button
+                    type="button"
+                    className="pinned-message-content"
+                    onClick={() => handleJumpToPinnedMessage(pin.id)}
+                  >
+                    <strong>{pin.sender_username}</strong>
+                    <span>{pin.content || "Attachment"}</span>
+                    <small>
+                      Pinned by {pin.pinned_by_username} ·{" "}
+                      {new Date(pin.pinned_at).toLocaleString()}
+                    </small>
+                  </button>
+                  {canPinMessages && (
+                    <button
+                      type="button"
+                      className="pinned-message-unpin"
+                      onClick={() => handleUnpinMessage(pin.id)}
+                      disabled={pendingMessageActionId === pin.id}
+                      aria-label={`Unpin message from ${pin.sender_username}`}
+                      title="Unpin message"
+                    >
+                      <PinOff size={16} />
+                    </button>
+                  )}
+                </div>
+              ))}
+              {pinnedMessages.length === 0 && (
+                <p className="pinned-messages-empty">
+                  No messages have been pinned yet.
+                </p>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
       {groupManagerOpen && (
         <GroupManagement
           conversation={selectedChat}
@@ -572,6 +813,7 @@ function ConversationView({
         {messages.map((message) => (
           <MessageBubble
             key={`${message.id}-${message.undo_until || "active"}`}
+            id={`message-${message.id}`}
             message={message}
             time={new Date(message.created_at).toLocaleTimeString([], {
               hour: "2-digit",
@@ -585,6 +827,11 @@ function ConversationView({
             onReply={setReplyTo}
             onForward={handleForwardMessage}
             onReact={handleReactToMessage}
+            onPin={handlePinMessage}
+            onUnpin={handleUnpinMessage}
+            canPin={canPinMessages}
+            isPinned={pinnedMessages.some((pin) => pin.id === message.id)}
+            highlighted={highlightedMessageId === message.id}
             conversations={conversations}
             token={token}
             onError={setError}

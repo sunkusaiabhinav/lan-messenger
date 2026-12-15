@@ -4,6 +4,8 @@ import {
   Download,
   Forward,
   Pencil,
+  Pin,
+  PinOff,
   Reply,
   RotateCcw,
   Trash2,
@@ -11,6 +13,7 @@ import {
 import { fetchMessageAttachment } from "../api/conversations";
 
 function MessageBubble({
+  id,
   message,
   time,
   received,
@@ -21,6 +24,11 @@ function MessageBubble({
   onReply,
   onForward,
   onReact,
+  onPin,
+  onUnpin,
+  canPin,
+  isPinned,
+  highlighted,
   conversations,
   token,
   onError,
@@ -142,9 +150,14 @@ function MessageBubble({
   }
 
   return (
-    <div className={`message-row ${received ? "received" : "sent"}`}>
+    <div
+      id={id}
+      className={`message-row ${received ? "received" : "sent"}`}
+    >
       <div
-        className={`message-bubble ${message.is_deleted ? "deleted" : ""}`}
+        className={`message-bubble${message.is_deleted ? " deleted" : ""}${
+          highlighted ? " jump-highlight" : ""
+        }`}
       >
         {message.reference && (
           <div className="message-reference">
@@ -262,6 +275,21 @@ function MessageBubble({
         )}
         {!message.is_deleted && (
           <div className="message-actions">
+            {canPin && (
+              <button
+                type="button"
+                onClick={() =>
+                  isPinned
+                    ? onUnpin(message.id)
+                    : onPin(message.id)
+                }
+                disabled={pendingAction}
+                title={isPinned ? "Unpin message" : "Pin message"}
+              >
+                {isPinned ? <PinOff size={14} /> : <Pin size={14} />}
+                {isPinned ? "Unpin" : "Pin"}
+              </button>
+            )}
             <button type="button" onClick={() => onReply(message)}>
               <Reply size={14} />
               Reply

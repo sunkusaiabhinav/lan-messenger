@@ -225,3 +225,35 @@ class MessageReceipt(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+
+
+class MessagePin(Base):
+    __tablename__ = "message_pins"
+    __table_args__ = (
+        Index(
+            "ix_message_pins_conversation_pinned",
+            "conversation_id",
+            "pinned_at",
+        ),
+    )
+
+    conversation_id: Mapped[int] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    message_id: Mapped[int] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    pinned_by_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+
+    pinned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )

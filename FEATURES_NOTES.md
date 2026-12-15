@@ -6,6 +6,7 @@
 - **Chat:** Find a user, open a direct chat, and send live messages.
 - **Attachments:** Share files and images up to 10 MB. Images preview in chat; downloads require conversation access.
 - **Message actions:** Edit your own messages, reply, forward to another chat, or react with 👍 ❤️ 😂 😮 😢 🙏.
+- **Pinned messages:** Pin important messages in direct chats; only group admins can pin or unpin in groups. View pinned messages at the top or open the full list and jump to a message. Conversation members are notified when a message is pinned. Deleting a message also unpins it.
 - **Delete and undo:** Delete a message for everyone. The sender can restore it within 10 minutes; after that, its original content and attachments are permanently removed.
 - **Live chat:** See when someone is typing and whether your messages were delivered or read.
 - **History:** Search messages in the current chat and scroll to load older messages.
@@ -16,8 +17,8 @@
 
 1. Start the app: frontend at `http://localhost:5173`, backend at `http://localhost:8000`.
 2. Register two accounts in separate browser sessions, then sign in.
-3. Search for the other username and start a chat. Try messaging, replying, editing, reacting, attaching a file, and deleting/undoing a message.
-4. Create a group, add the second user, exchange a message, then test member management and leave.
+3. Search for the other username and start a chat. Try messaging, replying, editing, reacting, pinning/unpinning, attaching a file, and deleting/undoing a message.
+4. Create a group, add the second user, exchange a message, test admin-only pinning, member management, and leave.
 5. Open the notification bell; optionally enable browser alerts.
 
 ## Notes

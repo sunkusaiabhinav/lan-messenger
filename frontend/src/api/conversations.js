@@ -118,6 +118,29 @@ export function getMessages(
   );
 }
 
+export function getPinnedMessages(token, conversationId) {
+  return request(
+    `/api/v1/conversations/${conversationId}/pinned-messages`,
+    token
+  );
+}
+
+export function pinMessage(token, conversationId, messageId) {
+  return request(
+    `/api/v1/conversations/${conversationId}/messages/${messageId}/pin`,
+    token,
+    { method: "POST" }
+  );
+}
+
+export function unpinMessage(token, conversationId, messageId) {
+  return request(
+    `/api/v1/conversations/${conversationId}/messages/${messageId}/pin`,
+    token,
+    { method: "DELETE" }
+  );
+}
+
 export function sendMessage(
   token,
   conversationId,

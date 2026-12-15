@@ -1857,6 +1857,256 @@
   .auth-form-panel {
     padding: 23px 20px;
   }
+}
+
+.chat-actions .pinned-messages-toggle {
+  align-items: center;
+  gap: 5px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-input);
+  color: var(--text-subtle);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.chat-actions .pinned-messages-toggle:hover {
+  border-color: #bcd8fb;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.pinned-messages-strip {
+  flex: 0 0 auto;
+  padding: 9px 26px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.pinned-messages-strip-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-subtle);
+  font-size: 11px;
+}
+
+.pinned-messages-strip-heading > svg {
+  color: var(--accent);
+}
+
+.pinned-messages-strip-heading button {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--accent-strong);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.pinned-messages-strip-list {
+  display: flex;
+  gap: 8px;
+  margin-top: 7px;
+  overflow-x: auto;
+}
+
+.pinned-message-preview {
+  display: flex;
+  min-width: 170px;
+  max-width: 280px;
+  flex: 0 1 280px;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-input);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.pinned-message-preview:hover,
+.pinned-message-content:hover {
+  border-color: #bcd8fb;
+  background: var(--accent-soft);
+}
+
+.pinned-message-preview strong,
+.pinned-message-preview span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinned-message-preview strong {
+  color: var(--text-strong);
+  font-size: 10px;
+}
+
+.pinned-message-preview span {
+  color: var(--text-subtle);
+  font-size: 11px;
+}
+
+.pinned-messages-backdrop {
+  position: fixed;
+  z-index: 20;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(18, 38, 66, 0.38);
+}
+
+.pinned-messages-dialog {
+  display: flex;
+  width: min(560px, 100%);
+  max-height: min(680px, calc(100dvh - 36px));
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  background: var(--panel);
+  box-shadow: 0 24px 70px rgba(24, 50, 84, 0.24);
+}
+
+.pinned-messages-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 17px 19px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pinned-messages-dialog h2 {
+  color: var(--text-strong);
+  font-size: 15px;
+}
+
+.pinned-messages-dialog > header span {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.pinned-messages-dialog > header button,
+.pinned-message-unpin {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.pinned-messages-dialog > header button:hover,
+.pinned-message-unpin:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pinned-messages-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px;
+  overflow-y: auto;
+}
+
+.pinned-message-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pinned-message-content {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-input);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.pinned-message-content strong,
+.pinned-message-content span,
+.pinned-message-content small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinned-message-content strong {
+  color: var(--text-strong);
+  font-size: 11px;
+}
+
+.pinned-message-content span {
+  color: var(--text);
+  font-size: 12px;
+}
+
+.pinned-message-content small {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.pinned-message-unpin:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.pinned-messages-empty {
+  padding: 20px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.message-bubble.jump-highlight {
+  animation: pinned-message-highlight 2.2s ease-out;
+}
+
+@keyframes pinned-message-highlight {
+  0%,
+  45% {
+    outline: 3px solid rgba(40, 120, 223, 0.55);
+    background-color: #e7f1ff;
+  }
+  100% {
+    outline: 3px solid transparent;
+  }
+}
+
+@media (max-width: 700px) {
+  .pinned-messages-strip {
+    padding-right: 14px;
+    padding-left: 14px;
+  }
+
+  .pinned-message-preview {
+    min-width: 145px;
+  }
+
+  .chat-actions .pinned-messages-toggle span {
+    display: none;
+  }
 
   .auth-field-grid {
     gap: 8px;

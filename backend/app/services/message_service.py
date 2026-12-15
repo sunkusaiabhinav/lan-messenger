@@ -4,10 +4,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import or_, select, update
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session, aliased
 
-from app.models.conversation import ConversationMember
+from app.models.conversation import (
+    Conversation,
+    ConversationMember,
+    GroupConversation,
+)
 from app.models.message import (
     Message,
     MessageAttachment,
@@ -16,6 +20,7 @@ from app.models.message import (
     MessageReceipt,
     MessageReaction,
     MessageReference,
+    MessagePin,
 )
 from app.models.user import User
 from app.services.attachment_storage import (
@@ -59,6 +64,10 @@ class MessageHasNoText(Exception):
     pass
 
 
+class MessagePinPermissionDenied(Exception):
+    pass
+
+
 class AttachmentNotFound(Exception):
     pass
 
@@ -80,6 +89,172 @@ def _require_membership(
     )
     if membership is None:
         raise ConversationNotFound
+
+
+def _can_pin_conversation_messages(
+    db: Session,
+    conversation_id: int,
+    user_id: int,
+) -> bool:
+    conversation = db.get(Conversation, conversation_id)
+    if conversation is None:
+        raise ConversationNotFound
+    if conversation.conversation_type != "group":
+        return True
+
+    group = db.get(GroupConversation, conversation_id)
+    return group is not None and group.created_by == user_id
+
+
+def get_conversation_pins(
+    db: Session,
+    conversation_id: int,
+    user_id: int,
+) -> tuple[list[tuple[MessagePin, Message, str, str]], bool]:
+    _require_membership(db, conversation_id, user_id)
+    can_pin = _can_pin_conversation_messages(
+        db,
+        conversation_id,
+        user_id,
+    )
+    pinner = aliased(User)
+    rows = db.execute(
+        select(
+            MessagePin,
+            Message,
+            User.username,
+            pinner.username,
+        )
+        .join(
+            Message,
+            (Message.id == MessagePin.message_id)
+            & (Message.conversation_id == MessagePin.conversation_id),
+        )
+        .join(User, User.id == Message.sender_id)
+        .join(pinner, pinner.id == MessagePin.pinned_by_id)
+        .where(MessagePin.conversation_id == conversation_id)
+        .order_by(MessagePin.pinned_at.desc(), MessagePin.message_id.desc())
+    ).all()
+    return [(row[0], row[1], row[2], row[3]) for row in rows], can_pin
+
+
+def pin_conversation_message(
+    db: Session,
+    conversation_id: int,
+    message_id: int,
+    current_user: User,
+) -> tuple[MessagePin, Message, str, str]:
+    _require_membership(db, conversation_id, current_user.id)
+    if not _can_pin_conversation_messages(
+        db,
+        conversation_id,
+        current_user.id,
+    ):
+        raise MessagePinPermissionDenied
+
+    message, sender_username, deletion = _get_conversation_message(
+        db,
+        conversation_id,
+        message_id,
+    )
+    if deletion is not None:
+        raise MessageAlreadyDeleted
+
+    pin = db.get(MessagePin, (conversation_id, message_id))
+    if pin is not None:
+        pinner_username = db.scalar(
+            select(User.username).where(User.id == pin.pinned_by_id)
+        )
+        if pinner_username is None:
+            raise RuntimeError("Pinned message owner was not found")
+        return pin, message, sender_username, pinner_username
+
+    pin = MessagePin(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        pinned_by_id=current_user.id,
+    )
+    db.add(pin)
+    create_conversation_notifications(
+        db,
+        conversation_id,
+        current_user.id,
+        "message_pinned",
+        (
+            f"{current_user.username} pinned a message: "
+            f"{message.content or 'Attachment'}"
+        ),
+    )
+    try:
+        db.commit()
+        db.refresh(pin)
+    except IntegrityError:
+        db.rollback()
+        existing_pin = db.get(MessagePin, (conversation_id, message_id))
+        if existing_pin is not None:
+            pinner_username = db.scalar(
+                select(User.username).where(
+                    User.id == existing_pin.pinned_by_id
+                )
+            )
+            if pinner_username is None:
+                raise RuntimeError("Pinned message owner was not found")
+            return existing_pin, message, sender_username, pinner_username
+        logger.exception(
+            "Integrity error while pinning message. Message ID: %s, "
+            "conversation ID: %s, user ID: %s",
+            message_id,
+            conversation_id,
+            current_user.id,
+        )
+        raise
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception(
+            "Database error while pinning message. Message ID: %s, "
+            "conversation ID: %s, user ID: %s",
+            message_id,
+            conversation_id,
+            current_user.id,
+        )
+        raise
+
+    return pin, message, sender_username, current_user.username
+
+
+def unpin_conversation_message(
+    db: Session,
+    conversation_id: int,
+    message_id: int,
+    current_user: User,
+) -> bool:
+    _require_membership(db, conversation_id, current_user.id)
+    if not _can_pin_conversation_messages(
+        db,
+        conversation_id,
+        current_user.id,
+    ):
+        raise MessagePinPermissionDenied
+
+    _get_conversation_message(db, conversation_id, message_id)
+    pin = db.get(MessagePin, (conversation_id, message_id))
+    if pin is None:
+        return False
+
+    db.delete(pin)
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception(
+            "Database error while unpinning message. Message ID: %s, "
+            "conversation ID: %s, user ID: %s",
+            message_id,
+            conversation_id,
+            current_user.id,
+        )
+        raise
+    return True
 
 
 def get_conversation_messages(
@@ -713,6 +888,9 @@ def delete_conversation_message(
         original_content=message.content,
     )
     message.content = ""
+    pin = db.get(MessagePin, (conversation_id, message.id))
+    if pin is not None:
+        db.delete(pin)
     db.add(deletion)
 
     try:
