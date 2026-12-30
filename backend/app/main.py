@@ -2,11 +2,18 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from time import perf_counter
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.exception_handlers import (
+    handle_unexpected_error,
+    handle_validation_error,
+)
+from app.core.logging_config import setup_logging, get_logger
 from app.database import Base, SessionLocal, engine
 from app.models.conversation import Conversation, ConversationMember
 from app.models.message import Message, MessageAttachment, MessageDeletion
@@ -16,7 +23,6 @@ from app.routers.conversations import router as conversations_router
 from app.routers.messages import router as messages_router
 from app.routers.notifications import router as notifications_router
 from app.routers.users import router as users_router
-from app.core.logging_config import setup_logging, get_logger
 from app.services.message_service import expire_deleted_message_backups
 
 setup_logging()
@@ -45,6 +51,8 @@ async def _message_deletion_cleanup_loop() -> None:
                 )
         except SQLAlchemyError:
             logger.exception("Failed to expire deleted-message undo data")
+        except Exception:
+            logger.exception("Unexpected error in deleted-message cleanup")
 
         await asyncio.sleep(30)
 
@@ -65,6 +73,35 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
 
 app = FastAPI(title="LAN Messenger API", lifespan=lifespan)
 
+app.add_exception_handler(RequestValidationError, handle_validation_error)
+app.add_exception_handler(Exception, handle_unexpected_error)
+
+
+@app.middleware("http")
+async def log_request_outcome(request: Request, call_next):
+    started_at = perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        response = await handle_unexpected_error(request, exc)
+
+    elapsed_ms = (perf_counter() - started_at) * 1000
+    log_message = "Request completed: %s %s returned %s in %.2f ms"
+    log_values = (
+        request.method,
+        request.url.path,
+        response.status_code,
+        elapsed_ms,
+    )
+    if response.status_code >= 500:
+        logger.error(log_message, *log_values)
+    elif response.status_code >= 400:
+        logger.warning(log_message, *log_values)
+    else:
+        logger.info(log_message, *log_values)
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -77,7 +114,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-Base.metadata.create_all(bind=engine)
+try:
+    Base.metadata.create_all(bind=engine)
+except SQLAlchemyError:
+    logger.exception("Database initialization failed")
+    raise
 
 app.include_router(auth_router)
 app.include_router(users_router)
