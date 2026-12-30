@@ -1,6 +1,6 @@
 
 import { useRef, useState } from "react";
-import { Paperclip, Send } from "lucide-react";
+import { Clock3, Paperclip, Send } from "lucide-react";
 
 function MessageInput({
   onSendMessage,
@@ -9,6 +9,8 @@ function MessageInput({
   replyTo,
   onCancelReply,
   isSending,
+  expiresInSeconds,
+  onExpiresInSecondsChange,
 }) {
   const [text, setText] = useState("");
   const attachmentInput = useRef(null);
@@ -71,6 +73,25 @@ function MessageInput({
         >
           <Paperclip size={19} />
         </button>
+        <label className="disappearing-control" title="Disappearing message timer">
+          <Clock3 size={15} />
+          <select
+            value={expiresInSeconds}
+            onChange={(event) =>
+              onExpiresInSecondsChange(
+                event.target.value ? Number(event.target.value) : null
+              )
+            }
+            aria-label="Disappearing message timer"
+          >
+            <option value="">Never</option>
+            <option value="30">30 seconds</option>
+            <option value="300">5 minutes</option>
+            <option value="3600">1 hour</option>
+            <option value="86400">24 hours</option>
+            <option value="604800">7 days</option>
+          </select>
+        </label>
         <input
           value={text}
           onChange={(event) => {

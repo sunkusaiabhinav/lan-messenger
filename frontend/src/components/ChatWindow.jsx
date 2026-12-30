@@ -109,6 +109,7 @@ function ConversationView({
   const [hasOlderMessages, setHasOlderMessages] = useState(true);
   const [error, setError] = useState("");
   const [connectionStatus, setConnectionStatus] = useState("connecting");
+  const [expiresInSeconds, setExpiresInSeconds] = useState(null);
   const messagesArea = useRef(null);
   const messagesEnd = useRef(null);
   const socketRef = useRef(null);
@@ -194,6 +195,15 @@ function ConversationView({
                 )
               );
             }
+          } else if (event.type === "message_expired") {
+            setMessages((currentMessages) =>
+              currentMessages.filter(
+                (message) => message.id !== event.message_id
+              )
+            );
+            setPinnedMessages((currentPins) =>
+              currentPins.filter((pin) => pin.id !== event.message_id)
+            );
           } else if (event.type === "message_pinned" && event.pin) {
             setPinnedMessages((currentPins) =>
               mergePinnedMessage(currentPins, event.pin)
@@ -389,7 +399,8 @@ function ConversationView({
         token,
         conversationId,
         content,
-        replyTo?.id
+        replyTo?.id,
+        expiresInSeconds
       );
       setMessages((currentMessages) =>
         mergeMessages(currentMessages, [message])
@@ -416,7 +427,8 @@ function ConversationView({
       const message = await uploadMessageAttachment(
         token,
         conversationId,
-        file
+        file,
+        expiresInSeconds
       );
       setMessages((currentMessages) =>
         mergeMessages(currentMessages, [message])
@@ -846,6 +858,8 @@ function ConversationView({
         replyTo={replyTo}
         onCancelReply={() => setReplyTo(null)}
         isSending={sending}
+        expiresInSeconds={expiresInSeconds}
+        onExpiresInSecondsChange={setExpiresInSeconds}
       />
     </main>
   );

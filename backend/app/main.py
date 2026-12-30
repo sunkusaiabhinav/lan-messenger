@@ -8,12 +8,14 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import inspect, text
 
 from app.core.exception_handlers import (
     handle_unexpected_error,
     handle_validation_error,
 )
 from app.core.logging_config import setup_logging, get_logger
+from app.core.websocket_manager import connection_manager
 from app.database import Base, SessionLocal, engine
 from app.models.conversation import Conversation, ConversationMember
 from app.models.message import Message, MessageAttachment, MessageDeletion
@@ -23,7 +25,10 @@ from app.routers.conversations import router as conversations_router
 from app.routers.messages import router as messages_router
 from app.routers.notifications import router as notifications_router
 from app.routers.users import router as users_router
-from app.services.message_service import expire_deleted_message_backups
+from app.services.message_service import (
+    expire_deleted_message_backups,
+    expire_disappearing_messages,
+)
 
 setup_logging()
 
@@ -40,6 +45,17 @@ def _expire_message_backups() -> int:
         db.close()
 
 
+def _expire_disappearing_messages() -> list[tuple[int, int]]:
+    db = SessionLocal()
+    try:
+        return expire_disappearing_messages(db)
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
 async def _message_deletion_cleanup_loop() -> None:
     while True:
         try:
@@ -48,6 +64,12 @@ async def _message_deletion_cleanup_loop() -> None:
                 logger.info(
                     "Expired undo data for %s deleted messages",
                     expired_count,
+                )
+            expired_messages = await asyncio.to_thread(_expire_disappearing_messages)
+            for conversation_id, message_id in expired_messages:
+                await connection_manager.broadcast(
+                    conversation_id,
+                    {"type": "message_expired", "message_id": message_id},
                 )
         except SQLAlchemyError:
             logger.exception("Failed to expire deleted-message undo data")
@@ -116,6 +138,18 @@ app.add_middleware(
 
 try:
     Base.metadata.create_all(bind=engine)
+    message_columns = {
+        column["name"]
+        for column in inspect(engine).get_columns("messages")
+    }
+    if "expires_at" not in message_columns:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "ALTER TABLE messages "
+                    "ADD COLUMN expires_at DATETIME"
+                )
+            )
 except SQLAlchemyError:
     logger.exception("Database initialization failed")
     raise

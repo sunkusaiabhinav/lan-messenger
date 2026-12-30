@@ -1,6 +1,7 @@
 
 import { useEffect, useState } from "react";
 import {
+  Clock3,
   Download,
   Forward,
   Pencil,
@@ -39,6 +40,7 @@ function MessageBubble({
   const [attachmentPreviews, setAttachmentPreviews] = useState({});
   const [previewErrors, setPreviewErrors] = useState({});
   const [forwardTargetId, setForwardTargetId] = useState("");
+  const [expirySecondsRemaining, setExpirySecondsRemaining] = useState(null);
   const undoDeadline = message.undo_until
     ? new Date(message.undo_until).getTime()
     : null;
@@ -62,6 +64,16 @@ function MessageBubble({
     (receipt) => receipt.status === "read"
   ).length;
   const deliveredCount = recipientReceipts.length;
+  const expiryLabel =
+    expirySecondsRemaining === null
+      ? ""
+      : expirySecondsRemaining >= 86400
+        ? `${Math.ceil(expirySecondsRemaining / 86400)}d`
+        : expirySecondsRemaining >= 3600
+          ? `${Math.ceil(expirySecondsRemaining / 3600)}h`
+          : expirySecondsRemaining >= 60
+            ? `${Math.ceil(expirySecondsRemaining / 60)}m`
+            : `${expirySecondsRemaining}s`;
 
   useEffect(() => {
     if (!undoDeadline || received) return undefined;
@@ -86,6 +98,34 @@ function MessageBubble({
       window.clearInterval(timerId);
     };
   }, [received, undoDeadline]);
+
+  useEffect(() => {
+    if (!message.expires_at) {
+      return undefined;
+    }
+
+    const updateRemaining = () => {
+      const remaining = Math.max(
+        0,
+        Math.ceil(
+          (new Date(message.expires_at).getTime() - Date.now()) / 1000
+        )
+      );
+      setExpirySecondsRemaining(remaining);
+      return remaining;
+    };
+
+    const initialTimerId = window.setTimeout(updateRemaining, 0);
+    const timerId = window.setInterval(() => {
+      if (updateRemaining() === 0) {
+        window.clearInterval(timerId);
+      }
+    }, 1000);
+    return () => {
+      window.clearTimeout(initialTimerId);
+      window.clearInterval(timerId);
+    };
+  }, [message.expires_at]);
 
   useEffect(() => {
     let active = true;
@@ -235,6 +275,12 @@ function MessageBubble({
               )
             )}
           </div>
+        )}
+        {message.expires_at && (
+          <span className="disappearing-label" title="Disappearing message">
+            <Clock3 size={11} />
+            {expiryLabel}
+          </span>
         )}
         <span>{time}</span>
         {message.edited_at && !message.is_deleted && (

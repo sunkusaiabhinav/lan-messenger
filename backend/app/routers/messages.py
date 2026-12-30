@@ -57,6 +57,7 @@ from app.services.message_service import (
     delete_conversation_message,
     edit_conversation_message,
     expire_deleted_message_backups,
+    expire_disappearing_messages,
     forward_conversation_message,
     get_conversation_attachment,
     get_conversation_messages,
@@ -104,6 +105,7 @@ def _message_response(
         sender_username=sender_username,
         content=message.content,
         created_at=message.created_at,
+        expires_at=message.expires_at,
         is_deleted=deletion is not None,
         undo_until=(
             deletion.undo_until
@@ -301,6 +303,12 @@ async def list_messages(
     read_message_ids: list[int] = []
     try:
         expire_deleted_message_backups(db)
+        expired_messages = expire_disappearing_messages(db)
+        for conversation_id, message_id in expired_messages:
+            await connection_manager.broadcast(
+                conversation_id,
+                {"type": "message_expired", "message_id": message_id},
+            )
         messages = get_conversation_messages(
             db,
             conversation_id,
@@ -578,6 +586,7 @@ async def send_message(
             current_user,
             request.content,
             request.reply_to_message_id,
+            request.expires_in_seconds,
         )
     except ConversationNotFound:
         raise HTTPException(
@@ -850,6 +859,7 @@ async def upload_message_attachment(
     conversation_id: int,
     request: Request,
     filename: str = Query(min_length=1, max_length=255),
+    expires_in_seconds: int | None = Query(default=None, ge=1, le=604800),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MessageResponse:
@@ -890,6 +900,7 @@ async def upload_message_attachment(
             current_user,
             filename,
             bytes(content),
+            expires_in_seconds,
         )
     except ConversationNotFound:
         raise HTTPException(

@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 class MessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
     reply_to_message_id: int | None = Field(default=None, gt=0)
+    expires_in_seconds: int | None = Field(default=None, ge=1, le=604800)
 
     @field_validator("content")
     @classmethod
@@ -79,6 +80,7 @@ class MessageResponse(BaseModel):
     sender_username: str
     content: str
     created_at: datetime
+    expires_at: datetime | None = None
     is_deleted: bool = False
     undo_until: datetime | None = None
     edited_at: datetime | None = None

@@ -30,6 +30,7 @@ from app.services.message_service import (
     delete_conversation_message,
     edit_conversation_message,
     expire_deleted_message_backups,
+    expire_disappearing_messages,
     forward_conversation_message,
     get_conversation_attachment,
     get_conversation_messages,
@@ -165,6 +166,31 @@ class MessageDeletionTests(unittest.TestCase):
             search="UPDATED",
         )
         self.assertEqual([row[0].id for row in matching], [self.message.id])
+
+    def test_disappearing_message_expires_and_is_removed(self):
+        message, _ = create_conversation_message(
+            self.db,
+            self.conversation.id,
+            self.sender,
+            "Temporary message",
+            expires_in_seconds=30,
+        )
+
+        self.assertIsNotNone(message.expires_at)
+        self.assertGreater(
+            message.expires_at.replace(tzinfo=timezone.utc),
+            datetime.now(timezone.utc),
+        )
+
+        message.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        self.db.commit()
+        expired = expire_disappearing_messages(self.db)
+
+        self.assertEqual(
+            expired,
+            [(self.conversation.id, message.id)],
+        )
+        self.assertIsNone(self.db.get(Message, message.id))
 
     def test_message_history_pages_backwards_by_message_id(self):
         self.db.add_all(

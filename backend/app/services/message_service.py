@@ -133,6 +133,12 @@ def get_conversation_pins(
         .join(User, User.id == Message.sender_id)
         .join(pinner, pinner.id == MessagePin.pinned_by_id)
         .where(MessagePin.conversation_id == conversation_id)
+        .where(
+            or_(
+                Message.expires_at.is_(None),
+                Message.expires_at > datetime.now(timezone.utc),
+            )
+        )
         .order_by(MessagePin.pinned_at.desc(), MessagePin.message_id.desc())
     ).all()
     return [(row[0], row[1], row[2], row[3]) for row in rows], can_pin
@@ -266,12 +272,19 @@ def get_conversation_messages(
     search: str | None = None,
 ) -> list[tuple[Message, str, MessageDeletion | None]]:
     _require_membership(db, conversation_id, user_id)
+    current_time = datetime.now(timezone.utc)
 
     statement = (
         select(Message, User.username, MessageDeletion)
         .join(User, User.id == Message.sender_id)
         .outerjoin(MessageDeletion, MessageDeletion.message_id == Message.id)
         .where(Message.conversation_id == conversation_id)
+        .where(
+            or_(
+                Message.expires_at.is_(None),
+                Message.expires_at > current_time,
+            )
+        )
     )
     if before_id is not None:
         statement = statement.where(Message.id < before_id)
@@ -291,6 +304,7 @@ def create_conversation_message(
     current_user: User,
     content: str,
     reply_to_message_id: int | None = None,
+    expires_in_seconds: int | None = None,
 ) -> tuple[Message, str]:
     _require_membership(db, conversation_id, current_user.id)
 
@@ -312,6 +326,11 @@ def create_conversation_message(
         conversation_id=conversation_id,
         sender_id=current_user.id,
         content=content,
+        expires_at=(
+            datetime.now(timezone.utc) + timedelta(seconds=expires_in_seconds)
+            if expires_in_seconds is not None
+            else None
+        ),
     )
     db.add(message)
 
@@ -425,6 +444,7 @@ def forward_conversation_message(
         conversation_id=target_conversation_id,
         sender_id=current_user.id,
         content=source_message.content,
+        expires_at=source_message.expires_at,
     )
     db.add(message)
     copied_storage_keys: list[str] = []
@@ -670,6 +690,7 @@ def create_message_attachment(
     current_user: User,
     filename: str,
     content: bytes,
+    expires_in_seconds: int | None = None,
 ) -> tuple[Message, str, MessageAttachment]:
     _require_membership(db, conversation_id, current_user.id)
     if not content:
@@ -681,6 +702,11 @@ def create_message_attachment(
         conversation_id=conversation_id,
         sender_id=current_user.id,
         content="",
+        expires_at=(
+            datetime.now(timezone.utc) + timedelta(seconds=expires_in_seconds)
+            if expires_in_seconds is not None
+            else None
+        ),
     )
     try:
         save_attachment(storage_key, content)
@@ -782,6 +808,57 @@ def get_conversation_attachment(
     return attachment, path
 
 
+def expire_disappearing_messages(
+    db: Session,
+    now: datetime | None = None,
+) -> list[tuple[int, int]]:
+    current_time = now or datetime.now(timezone.utc)
+    expired = db.execute(
+        select(Message.id, Message.conversation_id)
+        .where(Message.expires_at.is_not(None))
+        .where(Message.expires_at <= current_time)
+    ).all()
+    if not expired:
+        return []
+
+    expired_messages = [(row[0], row[1]) for row in expired]
+    message_ids = [message_id for message_id, _ in expired_messages]
+    attachments = db.scalars(
+        select(MessageAttachment).where(
+            MessageAttachment.message_id.in_(message_ids)
+        )
+    ).all()
+
+    for attachment in attachments:
+        try:
+            remove_attachment(attachment.storage_key)
+        except OSError:
+            logger.exception(
+                "Could not remove expired disappearing attachment. "
+                "Attachment ID: %s, message ID: %s",
+                attachment.id,
+                attachment.message_id,
+            )
+
+    expired_message_objects = db.scalars(
+        select(Message).where(Message.id.in_(message_ids))
+    ).all()
+    for message in expired_message_objects:
+        db.delete(message)
+
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Failed to expire disappearing messages")
+        raise
+
+    return [
+        (conversation_id, message_id)
+        for message_id, conversation_id in expired_messages
+    ]
+
+
 def expire_deleted_message_backups(
     db: Session,
     now: datetime | None = None,
@@ -858,8 +935,14 @@ def _get_conversation_message(
     ).first()
     if row is None:
         raise MessageNotFound
+    message = row[0]
+    if (
+        message.expires_at is not None
+        and message.expires_at <= datetime.now(timezone.utc)
+    ):
+        raise MessageNotFound
 
-    return row[0], row[1], row[2]
+    return message, row[1], row[2]
 
 
 def delete_conversation_message(

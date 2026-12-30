@@ -145,7 +145,8 @@ export function sendMessage(
   token,
   conversationId,
   content,
-  replyToMessageId
+  replyToMessageId,
+  expiresInSeconds
 ) {
   return request(
     `/api/v1/conversations/${conversationId}/messages`,
@@ -155,6 +156,7 @@ export function sendMessage(
       body: JSON.stringify({
         content,
         reply_to_message_id: replyToMessageId || null,
+        expires_in_seconds: expiresInSeconds || null,
       }),
     }
   );
@@ -205,10 +207,18 @@ export function toggleMessageReaction(
   );
 }
 
-export function uploadMessageAttachment(token, conversationId, file) {
+export function uploadMessageAttachment(
+  token,
+  conversationId,
+  file,
+  expiresInSeconds
+) {
   const filename = encodeURIComponent(file.name);
+  const expiryQuery = expiresInSeconds
+    ? `&expires_in_seconds=${expiresInSeconds}`
+    : "";
   return request(
-    `/api/v1/conversations/${conversationId}/messages/attachments?filename=${filename}`,
+    `/api/v1/conversations/${conversationId}/messages/attachments?filename=${filename}${expiryQuery}`,
     token,
     {
       method: "POST",
