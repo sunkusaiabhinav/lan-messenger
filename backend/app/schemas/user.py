@@ -47,23 +47,25 @@ class UserCreate(BaseModel):
     @field_validator("password")
     @classmethod
     def password_must_meet_complexity_rules(cls, value: str) -> str:
-        requirements = {
-            "an uppercase letter": re.search(r"[A-Z]", value) is not None,
-            "a lowercase letter": re.search(r"[a-z]", value) is not None,
-            "a number": re.search(r"[0-9]", value) is not None,
-            "a special character": re.search(r"[^A-Za-z0-9]", value)
-            is not None,
-        }
-        missing = [
-            requirement
-            for requirement, is_present in requirements.items()
-            if not is_present
-        ]
-        if missing:
-            raise ValueError(
-                "Password must include " + ", ".join(missing)
-            )
-        return value
+        return validate_password_strength(value)
+
+
+def validate_password_strength(value: str) -> str:
+    requirements = {
+        "an uppercase letter": re.search(r"[A-Z]", value) is not None,
+        "a lowercase letter": re.search(r"[a-z]", value) is not None,
+        "a number": re.search(r"[0-9]", value) is not None,
+        "a special character": re.search(r"[^A-Za-z0-9]", value)
+        is not None,
+    }
+    missing = [
+        requirement
+        for requirement, is_present in requirements.items()
+        if not is_present
+    ]
+    if missing:
+        raise ValueError("Password must include " + ", ".join(missing))
+    return value
 
 
 class UserResponse(BaseModel):
@@ -85,3 +87,17 @@ class LoginRequest(BaseModel):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+
+class PasswordResetRequest(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetConfirm(BaseModel):
+    token: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def password_must_meet_complexity_rules(cls, value: str) -> str:
+        return validate_password_strength(value)

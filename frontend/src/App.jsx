@@ -4,6 +4,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import Sidebar from "./components/Sidebar";
 import ChatWindow from "./components/ChatWindow";
 import AuthPage from "./components/AuthPage";
+import PasswordResetPage from "./components/PasswordResetPage";
 import { useAuth } from "./context/auth-context";
 import {
   createDirectConversation,
@@ -352,6 +353,14 @@ function App() {
       <Route
         path="/register"
         element={<PublicAuthPage mode="register" />}
+      />
+      <Route
+        path="/forgot-password"
+        element={<PasswordResetPage mode="request" />}
+      />
+      <Route
+        path="/reset-password"
+        element={<PasswordResetPage mode="confirm" />}
       />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

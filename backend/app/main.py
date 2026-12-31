@@ -19,6 +19,7 @@ from app.core.websocket_manager import connection_manager
 from app.database import Base, SessionLocal, engine
 from app.models.conversation import Conversation, ConversationMember
 from app.models.message import Message, MessageAttachment, MessageDeletion
+from app.models.password_reset_token import PasswordResetToken
 from app.models.user import User
 from app.routers.auth import router as auth_router
 from app.routers.conversations import router as conversations_router
@@ -148,6 +149,18 @@ try:
                 text(
                     "ALTER TABLE messages "
                     "ADD COLUMN expires_at DATETIME"
+                )
+            )
+    user_columns = {
+        column["name"]
+        for column in inspect(engine).get_columns("users")
+    }
+    if "session_version" not in user_columns:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "ALTER TABLE users "
+                    "ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0"
                 )
             )
 except SQLAlchemyError:

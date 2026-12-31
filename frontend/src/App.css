@@ -248,6 +248,17 @@
   line-height: 1.5;
 }
 
+.auth-success {
+  margin: 0 0 16px;
+  padding: 11px 13px;
+  border: 1px solid #b9e3ce;
+  border-radius: 9px;
+  background: #effaf4;
+  color: #176f43;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .auth-form {
   display: flex;
   flex-direction: column;

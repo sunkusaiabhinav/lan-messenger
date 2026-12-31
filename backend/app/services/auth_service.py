@@ -115,7 +115,7 @@ def login_user(db: Session, email: str, password: str):
         return None
 
     # 3. Generate JWT
-    access_token = create_access_token(user.id)
+    access_token = create_access_token(user.id, user.session_version)
 
     logger.info(
         "Login successful. User ID: %s",

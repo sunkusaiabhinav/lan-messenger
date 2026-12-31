@@ -61,6 +61,20 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    if verify_access_token(
+        credentials.credentials,
+        user.session_version,
+    ) is None:
+        logger.warning(
+            "Authentication rejected: revoked access token for user ID: %s",
+            user_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     if not user.is_active:
         logger.warning("Authentication rejected: inactive user ID: %s", user.id)
         raise HTTPException(

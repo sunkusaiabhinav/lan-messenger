@@ -42,6 +42,28 @@ class ConnectionManager:
         if not conversation_connections:
             self._connections.pop(conversation_id, None)
 
+    async def close_user_connections(self, user_id: int) -> None:
+        targets = [
+            (conversation_id, websocket)
+            for conversation_id, users in tuple(self._connections.items())
+            for websocket in tuple(users.get(user_id, ()))
+        ]
+        for conversation_id, websocket in targets:
+            try:
+                await websocket.close(
+                    code=4401,
+                    reason="Session revoked",
+                )
+            except (OSError, RuntimeError, WebSocketDisconnect):
+                logger.warning(
+                    "Failed to close revoked WebSocket. Conversation ID: %s, "
+                    "user ID: %s",
+                    conversation_id,
+                    user_id,
+                )
+            finally:
+                await self.disconnect(conversation_id, user_id, websocket)
+
     async def broadcast(
         self,
         conversation_id: int,

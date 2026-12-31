@@ -1217,6 +1217,9 @@ async def conversation_live(
         if user is None:
             await websocket.close(code=4401, reason="Invalid credentials")
             return
+        if verify_access_token(token, user.session_version) is None:
+            await websocket.close(code=4401, reason="Invalid credentials")
+            return
         username = user.username
 
         membership = db.scalar(

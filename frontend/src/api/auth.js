@@ -39,6 +39,20 @@ export function loginUser(credentials) {
   });
 }
 
+export function requestPasswordReset(email) {
+  return request("/api/v1/auth/password-reset/request", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
+export function confirmPasswordReset(token, newPassword) {
+  return request("/api/v1/auth/password-reset/confirm", {
+    method: "POST",
+    body: JSON.stringify({ token, new_password: newPassword }),
+  });
+}
+
 export function getCurrentUser(token) {
   return request("/api/v1/auth/me", {
     headers: {
