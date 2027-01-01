@@ -42,12 +42,25 @@ class ExceptionHandlerTests(unittest.TestCase):
     def test_unexpected_error_returns_generic_message(self):
         error = RuntimeError("sensitive internal detail")
 
-        response = asyncio.run(handle_unexpected_error(make_request(), error))
+        with self.assertLogs(
+            "app.core.exception_handlers",
+            level="ERROR",
+        ) as captured_logs:
+            try:
+                raise error
+            except RuntimeError as caught_error:
+                response = asyncio.run(
+                    handle_unexpected_error(make_request(), caught_error)
+                )
+
         body = json.loads(response.body)
 
         self.assertEqual(response.status_code, 500)
         self.assertEqual(body["detail"], "An unexpected error occurred")
         self.assertNotIn("sensitive internal detail", response.body.decode())
+        self.assertEqual(len(captured_logs.records), 1)
+        self.assertIs(captured_logs.records[0].exc_info[1], error)
+        self.assertIsNotNone(captured_logs.records[0].exc_info[2])
 
 
 if __name__ == "__main__":
