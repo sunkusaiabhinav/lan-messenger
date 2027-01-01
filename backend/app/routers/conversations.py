@@ -1,12 +1,15 @@
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_current_user
 from app.database import get_db
 from app.models.conversation import Conversation, ConversationMember
+from app.models.message import Message
+from app.models.notification import Notification
 from app.models.user import User
 from app.schemas.conversation import (
     ConversationListResponse,
@@ -188,8 +191,36 @@ def get_conversations(
         )
         for conversation, group, member_count in group_conversations
     )
+    if conversations:
+        conversation_ids = [conversation.id for conversation in conversations]
+        unread_counts = db.execute(
+            select(Notification.conversation_id, func.count(Notification.id))
+            .where(
+                Notification.conversation_id.in_(conversation_ids),
+                Notification.user_id == current_user.id,
+                Notification.notification_type == "message",
+                Notification.read_at.is_(None),
+            )
+            .group_by(Notification.conversation_id)
+        ).all()
+        unread_by_conversation = dict(unread_counts)
+        last_activity_rows = db.execute(
+            select(Message.conversation_id, func.max(Message.created_at))
+            .where(Message.conversation_id.in_(conversation_ids))
+            .group_by(Message.conversation_id)
+        ).all()
+        activity_by_conversation = dict(last_activity_rows)
+        for conversation in conversations:
+            conversation.unread_count = unread_by_conversation.get(
+                conversation.id,
+                0,
+            )
+            conversation.last_activity_at = activity_by_conversation.get(
+                conversation.id,
+                conversation.created_at,
+            )
     conversations.sort(
-        key=lambda item: (item.created_at, item.id),
+        key=lambda item: (item.last_activity_at, item.id),
         reverse=True,
     )
     return ConversationListResponse(conversations=conversations)

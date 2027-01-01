@@ -299,7 +299,26 @@ async def list_messages(
     limit: int = Query(default=50, ge=1, le=100),
     before_id: int | None = Query(default=None, gt=0),
     search: str | None = Query(default=None, min_length=1, max_length=200),
+    start_at: datetime | None = None,
+    end_at: datetime | None = None,
 ) -> MessageListResponse:
+    if any(
+        value is not None and value.utcoffset() is None
+        for value in (start_at, end_at)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="start_at and end_at must include a timezone",
+        )
+    if (
+        start_at is not None
+        and end_at is not None
+        and start_at > end_at
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="start_at must be earlier than or equal to end_at",
+        )
     read_message_ids: list[int] = []
     try:
         expire_deleted_message_backups(db)
@@ -316,6 +335,8 @@ async def list_messages(
             limit,
             before_id,
             search,
+            start_at,
+            end_at,
         )
         read_message_ids = mark_message_receipts(
             db,

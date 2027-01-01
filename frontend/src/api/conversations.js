@@ -106,15 +106,73 @@ export function markAllNotificationsRead(token) {
 export function getMessages(
   token,
   conversationId,
-  { beforeId, search } = {}
+  { beforeId, search, startAt, endAt } = {}
 ) {
   const params = new URLSearchParams();
   if (beforeId) params.set("before_id", beforeId);
   if (search) params.set("search", search);
+  if (startAt) params.set("start_at", startAt);
+  if (endAt) params.set("end_at", endAt);
   const query = params.size > 0 ? `?${params.toString()}` : "";
   return request(
     `/api/v1/conversations/${conversationId}/messages${query}`,
     token
+  );
+}
+
+export function getScheduledMessages(token, conversationId) {
+  return request(
+    `/api/v1/conversations/${conversationId}/scheduled-messages`,
+    token
+  );
+}
+
+export function scheduleMessage(token, conversationId, content, scheduledFor) {
+  return request(
+    `/api/v1/conversations/${conversationId}/scheduled-messages`,
+    token,
+    {
+      method: "POST",
+      body: JSON.stringify({ content, scheduled_for: scheduledFor }),
+    }
+  );
+}
+
+export function cancelScheduledMessage(
+  token,
+  conversationId,
+  scheduledMessageId
+) {
+  return request(
+    `/api/v1/conversations/${conversationId}/scheduled-messages/${scheduledMessageId}`,
+    token,
+    { method: "DELETE" }
+  );
+}
+
+export function getTimelineEvents(token, conversationId) {
+  return request(
+    `/api/v1/conversations/${conversationId}/events`,
+    token
+  );
+}
+
+export function createTimelineEvent(token, conversationId, event) {
+  return request(
+    `/api/v1/conversations/${conversationId}/events`,
+    token,
+    {
+      method: "POST",
+      body: JSON.stringify(event),
+    }
+  );
+}
+
+export function deleteTimelineEvent(token, conversationId, eventId) {
+  return request(
+    `/api/v1/conversations/${conversationId}/events/${eventId}`,
+    token,
+    { method: "DELETE" }
   );
 }
 

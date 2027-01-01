@@ -43,8 +43,10 @@ function MessengerApp() {
   useEffect(() => {
     let active = true;
 
-    getConversations(token)
-      .then(({ conversations: loadedConversations }) => {
+    async function refreshConversations() {
+      try {
+        const { conversations: loadedConversations } =
+          await getConversations(token);
         if (!active) return;
         setConversations(loadedConversations);
         setSelectedChat(
@@ -54,17 +56,19 @@ function MessengerApp() {
             null
         );
         setConversationError("");
-      })
-      .catch((error) => {
-        if (!active) return;
-        setConversationError(error.message);
-      })
-      .finally(() => {
+      } catch (error) {
+        if (active) setConversationError(error.message);
+      } finally {
         if (active) setConversationLoading(false);
-      });
+      }
+    }
+
+    refreshConversations();
+    const intervalId = window.setInterval(refreshConversations, 30000);
 
     return () => {
       active = false;
+      window.clearInterval(intervalId);
     };
   }, [token]);
 

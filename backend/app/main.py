@@ -20,16 +20,24 @@ from app.database import Base, SessionLocal, engine
 from app.models.conversation import Conversation, ConversationMember
 from app.models.message import Message, MessageAttachment, MessageDeletion
 from app.models.password_reset_token import PasswordResetToken
+from app.models.scheduled_message import ScheduledMessage
+from app.models.timeline_event import TimelineEvent
 from app.models.user import User
 from app.routers.auth import router as auth_router
 from app.routers.conversations import router as conversations_router
 from app.routers.messages import router as messages_router
 from app.routers.notifications import router as notifications_router
+from app.routers.scheduled_messages import router as scheduled_messages_router
+from app.routers.timeline import router as timeline_router
 from app.routers.users import router as users_router
 from app.services.message_service import (
     expire_deleted_message_backups,
     expire_disappearing_messages,
 )
+from app.services.scheduled_message_service import (
+    deliver_due_scheduled_messages,
+)
+from app.services.timeline_service import send_due_timeline_reminders
 
 setup_logging()
 
@@ -80,16 +88,68 @@ async def _message_deletion_cleanup_loop() -> None:
         await asyncio.sleep(30)
 
 
+def _process_due_scheduled_messages() -> list[dict[str, object]]:
+    db = SessionLocal()
+    try:
+        return deliver_due_scheduled_messages(db)
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def _process_due_timeline_reminders() -> int:
+    db = SessionLocal()
+    try:
+        return send_due_timeline_reminders(db)
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+async def _scheduled_tasks_loop() -> None:
+    while True:
+        try:
+            deliveries = await asyncio.to_thread(
+                _process_due_scheduled_messages
+            )
+            for delivery in deliveries:
+                await connection_manager.broadcast(
+                    int(delivery["conversation_id"]),
+                    {
+                        "type": "message",
+                        "scheduled_message_id": delivery["scheduled_message_id"],
+                        "message": delivery["message"],
+                    },
+                )
+            await asyncio.to_thread(_process_due_timeline_reminders)
+        except SQLAlchemyError:
+            logger.exception("Failed to process scheduled chat tasks")
+        except Exception:
+            logger.exception("Unexpected error processing scheduled tasks")
+
+        await asyncio.sleep(10)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     cleanup_task = asyncio.create_task(_message_deletion_cleanup_loop())
+    scheduled_task = asyncio.create_task(_scheduled_tasks_loop())
     logger.info("LAN Messenger API started successfully")
     try:
         yield
     finally:
         cleanup_task.cancel()
+        scheduled_task.cancel()
         try:
             await cleanup_task
+        except asyncio.CancelledError:
+            pass
+        try:
+            await scheduled_task
         except asyncio.CancelledError:
             pass
 
@@ -170,6 +230,8 @@ except SQLAlchemyError:
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(conversations_router)
+app.include_router(scheduled_messages_router)
+app.include_router(timeline_router)
 app.include_router(messages_router)
 app.include_router(notifications_router)
 

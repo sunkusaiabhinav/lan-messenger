@@ -6,6 +6,7 @@ import {
   Search,
   LogOut,
   Plus,
+  Sparkles,
   UsersRound,
 } from "lucide-react";
 
@@ -38,6 +39,7 @@ function Sidebar({
   const [selectedUserIds, setSelectedUserIds] = useState([]);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
+  const [priorityFirst, setPriorityFirst] = useState(true);
   const searchInput = useRef(null);
   const normalizedQuery = query.trim();
 
@@ -79,6 +81,17 @@ function Sidebar({
   }
 
   const showingSearchResults = normalizedQuery.length >= 2;
+  const displayedConversations = [...conversations].sort((first, second) => {
+    const activityDifference =
+      new Date(second.last_activity_at || second.created_at) -
+      new Date(first.last_activity_at || first.created_at);
+    if (!priorityFirst) return activityDifference;
+    return (
+      Number(second.unread_count > 0) - Number(first.unread_count > 0) ||
+      second.unread_count - first.unread_count ||
+      activityDifference
+    );
+  });
 
   return (
     <aside className="sidebar">
@@ -140,15 +153,31 @@ function Sidebar({
         </button>
       </div>
 
-      <h3 className="section-title">
-        {notificationsOpen
-          ? "NOTIFICATIONS"
-          : groupMode
-            ? "CREATE A GROUP"
-            : showingSearchResults || newChatMode
-              ? "FIND PEOPLE"
-              : "MESSAGES"}
-      </h3>
+      <div className="section-heading">
+        <h3 className="section-title">
+          {notificationsOpen
+            ? "NOTIFICATIONS"
+            : groupMode
+              ? "CREATE A GROUP"
+              : showingSearchResults || newChatMode
+                ? "FIND PEOPLE"
+                : priorityFirst
+                  ? "PRIORITY INBOX"
+                  : "ALL MESSAGES"}
+        </h3>
+        {!notificationsOpen && !groupMode && !showingSearchResults && !newChatMode && (
+          <button
+            type="button"
+            className={`priority-toggle${priorityFirst ? " active" : ""}`}
+            onClick={() => setPriorityFirst((current) => !current)}
+            aria-pressed={priorityFirst}
+            title="Prioritize unread conversations, then latest activity"
+          >
+            <Sparkles size={14} />
+            {priorityFirst ? "Priority" : "Recent"}
+          </button>
+        )}
+      </div>
 
       <div className="contact-list">
         {notificationsOpen ? (
@@ -273,7 +302,7 @@ function Sidebar({
                   No conversations yet. Search for someone to start a chat.
                 </p>
               )}
-            {conversations.map((conversation) => {
+            {displayedConversations.map((conversation) => {
               const name =
                 conversation.conversation_type === "group"
                   ? conversation.name
@@ -297,6 +326,16 @@ function Sidebar({
                         : "Direct message"}
                     </span>
                   </span>
+                  {conversation.unread_count > 0 && (
+                    <span
+                        className="conversation-unread-badge"
+                        aria-label={`${conversation.unread_count} unread messages`}
+                    >
+                        {conversation.unread_count > 99
+                          ? "99+"
+                          : conversation.unread_count}
+                    </span>
+                  )}
                 </button>
               );
             })}

@@ -2,6 +2,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  CalendarDays,
+  Clock3,
+  Palette,
   Pin,
   PinOff,
   Phone,
@@ -20,13 +23,26 @@ import {
   forwardMessage,
   getMessages,
   getPinnedMessages,
+  getScheduledMessages,
   pinMessage,
   sendMessage,
+  scheduleMessage,
+  cancelScheduledMessage,
   toggleMessageReaction,
   unpinMessage,
   undoMessageDeletion,
   uploadMessageAttachment,
+  getTimelineEvents,
+  createTimelineEvent,
+  deleteTimelineEvent,
 } from "../api/conversations";
+import AppearancePanel from "./AppearancePanel";
+import {
+  DEFAULT_APPEARANCE,
+  getAppearanceStorageKey,
+} from "./appearanceSettings";
+import ScheduledMessagesPanel from "./ScheduledMessagesPanel";
+import TimelinePanel from "./TimelinePanel";
 
 function mergeMessages(currentMessages, incomingMessages) {
   const messagesById = new Map(
@@ -104,7 +120,25 @@ function ConversationView({
   const [highlightedMessageId, setHighlightedMessageId] = useState(null);
   const [typingUser, setTypingUser] = useState("");
   const [searchText, setSearchText] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
   const [searchActive, setSearchActive] = useState(false);
+  const [scheduledMessages, setScheduledMessages] = useState([]);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [scheduledOpen, setScheduledOpen] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [appearance, setAppearance] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem(
+        getAppearanceStorageKey(currentUserId, conversationId)
+      );
+      return saved
+        ? { ...DEFAULT_APPEARANCE, ...JSON.parse(saved) }
+        : DEFAULT_APPEARANCE;
+    } catch {
+      return DEFAULT_APPEARANCE;
+    }
+  });
   const [historyLoading, setHistoryLoading] = useState(false);
   const [hasOlderMessages, setHasOlderMessages] = useState(true);
   const [error, setError] = useState("");
@@ -145,6 +179,14 @@ function ConversationView({
         if (active) setMessagesLoading(false);
       });
 
+    getScheduledMessages(token, conversationId)
+      .then(({ scheduled_messages: scheduled }) => {
+        if (active) setScheduledMessages(scheduled);
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message);
+      });
+
     let socket;
     const socketTimer = window.setTimeout(() => {
       if (!active) return;
@@ -182,6 +224,13 @@ function ConversationView({
             setMessages((currentMessages) =>
               mergeMessages(currentMessages, [event.message])
             );
+            if (event.scheduled_message_id) {
+              setScheduledMessages((current) =>
+                current.filter(
+                  (message) => message.id !== event.scheduled_message_id
+                )
+              );
+            }
             if (event.type === "message_deleted") {
               setPinnedMessages((currentPins) =>
                 currentPins.filter((pin) => pin.id !== event.message.id)
@@ -259,6 +308,13 @@ function ConversationView({
       socket?.close();
     };
   }, [conversationId, currentUserId, token]);
+
+  useEffect(() => {
+    window.localStorage.setItem(
+      getAppearanceStorageKey(currentUserId, conversationId),
+      JSON.stringify(appearance)
+    );
+  }, [appearance, conversationId, currentUserId]);
 
   useEffect(() => {
     if (pendingJumpMessageId === null) return undefined;
@@ -356,15 +412,25 @@ function ConversationView({
   async function handleSearchSubmit(event) {
     event.preventDefault();
     const search = searchText.trim();
-    if (!search) return;
+    if (!search && !startDate && !endDate) return;
+    if (startDate && endDate && startDate > endDate) {
+      setError("The start date must be on or before the end date.");
+      return;
+    }
 
     setMessagesLoading(true);
     setError("");
     try {
+      const startAt = startDate
+        ? new Date(`${startDate}T00:00:00`).toISOString()
+        : undefined;
+      const endAt = endDate
+        ? new Date(`${endDate}T23:59:59.999`).toISOString()
+        : undefined;
       const { messages: results } = await getMessages(
         token,
         conversationId,
-        { search }
+        { search: search || undefined, startAt, endAt }
       );
       setMessages(results);
       setSearchActive(true);
@@ -378,6 +444,8 @@ function ConversationView({
 
   async function handleClearSearch() {
     setSearchText("");
+    setStartDate("");
+    setEndDate("");
     setSearchActive(false);
     setMessagesLoading(true);
     try {
@@ -388,6 +456,48 @@ function ConversationView({
       setError(requestError.message);
     } finally {
       setMessagesLoading(false);
+    }
+  }
+
+  async function handleScheduleMessage(content, scheduledFor) {
+    setSending(true);
+    setError("");
+    try {
+      const scheduled = await scheduleMessage(
+        token,
+        conversationId,
+        content,
+        scheduledFor
+      );
+      setScheduledMessages((current) =>
+        [...current, scheduled].sort(
+          (first, second) =>
+            new Date(first.scheduled_for) - new Date(second.scheduled_for)
+        )
+      );
+      return true;
+    } catch (requestError) {
+      setError(requestError.message);
+      return false;
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleCancelScheduledMessage(scheduledMessageId) {
+    try {
+      await cancelScheduledMessage(
+        token,
+        conversationId,
+        scheduledMessageId
+      );
+      setScheduledMessages((current) =>
+        current.filter((message) => message.id !== scheduledMessageId)
+      );
+      return true;
+    } catch (requestError) {
+      setError(requestError.message);
+      return false;
     }
   }
 
@@ -604,7 +714,15 @@ function ConversationView({
   }
 
   return (
-    <main className="chat-window">
+    <main
+      className="chat-window"
+      data-theme={appearance.theme}
+      style={{
+        "--chat-background": appearance.background,
+        "--chat-font-family": appearance.fontFamily,
+        "--chat-message-font-size": `${appearance.fontSize}px`,
+      }}
+    >
       <header className="chat-header">
         <button
           type="button"
@@ -627,6 +745,33 @@ function ConversationView({
         </div>
 
         <div className="chat-actions">
+          <button
+            type="button"
+            className="chat-tool-button"
+            title="Conversation timeline and reminders"
+            aria-label="Conversation timeline and reminders"
+            onClick={() => setTimelineOpen(true)}
+          >
+            <CalendarDays size={17} />
+          </button>
+          <button
+            type="button"
+            className="chat-tool-button"
+            title={`Scheduled messages (${scheduledMessages.length})`}
+            aria-label={`Scheduled messages, ${scheduledMessages.length}`}
+            onClick={() => setScheduledOpen(true)}
+          >
+            <Clock3 size={17} />
+          </button>
+          <button
+            type="button"
+            className="chat-tool-button"
+            title="Customize chat"
+            aria-label="Customize chat appearance"
+            onClick={() => setAppearanceOpen(true)}
+          >
+            <Palette size={17} />
+          </button>
           <button
             type="button"
             className="pinned-messages-toggle"
@@ -656,7 +801,7 @@ function ConversationView({
               <button
                 type="submit"
                 aria-label="Search messages"
-                disabled={!searchText.trim()}
+                disabled={!searchText.trim() && !startDate && !endDate}
               >
                 <Search size={17} />
               </button>
@@ -696,6 +841,31 @@ function ConversationView({
           </button>
         </div>
       </header>
+      <form
+        className="message-date-filters"
+        onSubmit={handleSearchSubmit}
+        aria-label="Filter messages by date"
+      >
+        <label>
+          From
+          <input
+            type="date"
+            value={startDate}
+            onChange={(event) => setStartDate(event.target.value)}
+          />
+        </label>
+        <label>
+          Through
+          <input
+            type="date"
+            value={endDate}
+            onChange={(event) => setEndDate(event.target.value)}
+          />
+        </label>
+        <button type="submit" disabled={!startDate && !endDate && !searchText.trim()}>
+          Filter
+        </button>
+      </form>
 
       {pinnedMessages.length > 0 && (
         <section className="pinned-messages-strip" aria-label="Pinned messages">
@@ -723,6 +893,31 @@ function ConversationView({
             ))}
           </div>
         </section>
+      )}
+      {appearanceOpen && (
+        <AppearancePanel
+          appearance={appearance}
+          onChange={setAppearance}
+          onClose={() => setAppearanceOpen(false)}
+        />
+      )}
+      {scheduledOpen && (
+        <ScheduledMessagesPanel
+          messages={scheduledMessages}
+          onCancel={handleCancelScheduledMessage}
+          onClose={() => setScheduledOpen(false)}
+        />
+      )}
+      {timelineOpen && (
+        <TimelinePanel
+          token={token}
+          conversationId={conversationId}
+          currentUserId={currentUserId}
+          getEvents={getTimelineEvents}
+          createEvent={createTimelineEvent}
+          deleteEvent={deleteTimelineEvent}
+          onClose={() => setTimelineOpen(false)}
+        />
       )}
 
       {pinnedMessagesOpen && (
@@ -853,6 +1048,7 @@ function ConversationView({
       </div>
       <MessageInput
         onSendMessage={handleSendMessage}
+        onScheduleMessage={handleScheduleMessage}
         onSendAttachment={handleSendAttachment}
         onTyping={handleTyping}
         replyTo={replyTo}

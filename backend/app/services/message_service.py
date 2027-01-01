@@ -270,6 +270,8 @@ def get_conversation_messages(
     limit: int,
     before_id: int | None = None,
     search: str | None = None,
+    start_at: datetime | None = None,
+    end_at: datetime | None = None,
 ) -> list[tuple[Message, str, MessageDeletion | None]]:
     _require_membership(db, conversation_id, user_id)
     current_time = datetime.now(timezone.utc)
@@ -290,6 +292,10 @@ def get_conversation_messages(
         statement = statement.where(Message.id < before_id)
     if search:
         statement = statement.where(Message.content.ilike(f"%{search}%"))
+    if start_at is not None:
+        statement = statement.where(Message.created_at >= start_at)
+    if end_at is not None:
+        statement = statement.where(Message.created_at <= end_at)
 
     rows = db.execute(
         statement.order_by(Message.id.desc()).limit(limit)

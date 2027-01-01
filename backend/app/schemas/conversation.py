@@ -49,6 +49,8 @@ class ConversationResponse(BaseModel):
     created_at: datetime
     name: str | None = None
     member_count: int = 0
+    unread_count: int = 0
+    last_activity_at: datetime | None = None
 
 
 class ConversationListResponse(BaseModel):
